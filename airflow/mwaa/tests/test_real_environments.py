@@ -46,8 +46,8 @@ def env_var_names(entry) -> set[str]:
     return {fc.name for fc in entry.plan.file_changes if isinstance(fc, EnvVarChange)}
 
 
-def test_lakehouse_v3_is_configured_through_its_composite_default_http_transport():
-    _, entry = scan(load("lakehouse-v3"))
+def test_unflagged_v3_is_configured_through_its_composite_default_http_transport():
+    _, entry = scan(load("unflagged-v3"))
 
     assert entry.already_configured is True
     assert env_var_names(entry) == set()
@@ -55,8 +55,8 @@ def test_lakehouse_v3_is_configured_through_its_composite_default_http_transport
     assert "openlineage_provider" not in issues(entry, FindingStatus.WARN)
 
 
-def test_lakehouse_v2_with_the_provider_only_installed_by_its_startup_script_is_not_configured():
-    _, entry = scan(load("lakehouse-v2"))
+def test_unflagged_v2_with_the_provider_only_installed_by_its_startup_script_is_not_configured():
+    _, entry = scan(load("unflagged-v2"))
 
     assert entry.already_configured is False
     warnings = issues(entry, FindingStatus.WARN)
