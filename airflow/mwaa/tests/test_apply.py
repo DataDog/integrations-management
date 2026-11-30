@@ -166,7 +166,7 @@ def test_compute_apply_actions_rejects_unknown_path():
 
 
 def test_compute_apply_actions_handles_unflagged_version_missing_provider():
-    """Mirrors do-test-env's gus-sandbox resting state: Airflow 3.0.6 (not in the
+    """Mirrors a sandbox environment's resting state: Airflow 3.0.6 (not in the
     flagged-version table), no OpenLineage provider in requirements.txt, startup
     script already configured. `apply` has to handle this shape too, not just the
     flagged-version table's constraints.txt + requirements.txt + startup.sh case.

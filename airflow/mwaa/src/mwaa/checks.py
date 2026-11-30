@@ -19,9 +19,9 @@ Grounded in two sources:
     which documents the requirements.txt/constraints.txt upgrade procedure for
     Airflow 2.7.2/2.8.1/2.9.2 and calls out several of these checks directly as
     troubleshooting steps.
-  * do-test-env's terraform/mwaa_setup_probe.tf, which raised the one question
-    the public doc does not answer: when OpenLineage is configured via both the
-    MWAA startup script and airflow_configuration_options, which one wins.
+  * a test environment set up to probe the one question the public doc does
+    not answer: when OpenLineage is configured via both the MWAA startup
+    script and airflow_configuration_options, which one wins.
 """
 
 from dataclasses import dataclass, field
@@ -363,11 +363,10 @@ def _config_key_to_env_var(config_key: str) -> Optional[str]:
 def check_openlineage_precedence(ctx: ProbeContext) -> Finding:
     """Flag when OpenLineage is configured via both the startup script and config options.
 
-    do-test-env's mwaa_setup_probe.tf exists because nothing documents which
-    mechanism wins when both set the same variable. This check can only detect
-    the ambiguity from the two source configs -- confirming which one actually
-    won requires reading a worker's resolved environment, e.g. from the
-    `openlineage_config_probe` DAG's task log if that DAG is present.
+    Nothing documents which mechanism wins when both set the same variable.
+    This check can only detect the ambiguity from the two source configs --
+    confirming which one actually won requires reading a worker's resolved
+    environment, e.g. from a diagnostic DAG's task log.
     """
     config_options = ctx.environment.get("AirflowConfigurationOptions", {})
     from_config: dict[str, str] = {}

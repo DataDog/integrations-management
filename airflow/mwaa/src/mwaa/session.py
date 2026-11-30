@@ -12,7 +12,7 @@ session itself never says which one to act on.
 
 Deliberately does NOT include raw requirements.txt/constraints.txt/startup
 script content. Startup scripts routinely export live credentials, and a
-real scan against the do-test-env account proved it: one environment's
+real scan of a test account proved it: one environment's
 startup script had a live Datadog API key in it, captured verbatim. Rather
 than maintain a secret-redaction pass over arbitrary free-form shell script
 content, a session only ever carries each environment's *computed plan* --
