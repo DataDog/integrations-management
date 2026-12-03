@@ -45,6 +45,7 @@ jobs:
           - { cloud: gcp, package: agentless }
           - { cloud: gcp, package: integration_quickstart }
           - { cloud: gcp, package: log_forwarding_quickstart }
+          - { cloud: gcp, package: pubsub_quickstart }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
