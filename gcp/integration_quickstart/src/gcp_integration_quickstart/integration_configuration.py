@@ -246,8 +246,8 @@ def create_integration_with_permissions(
     integration_configuration: IntegrationConfiguration,
     configuration_scope: ConfigurationScope,
     product_requirements: Optional[ProductRequirements] = None,
-):
-    """Create the GCP integration in Datadog with the specified permissions."""
+) -> str:
+    """Create the GCP integration in Datadog with the specified permissions. Return the account's reference ID."""
 
     required_services = REQUIRED_APIS.copy()
     if product_requirements:
@@ -360,9 +360,9 @@ def create_integration_with_permissions(
 
         raise RuntimeError(f"failed to create service account: {response}")
 
-    step_reporter.report(
-        metadata={"created_service_account_id": data.get("data", {}).get("id")}
-    )
+    account_id = data.get("data", {}).get("id")
+    step_reporter.report(metadata={"created_service_account_id": account_id})
+    return account_id
 
 
 def descendant_projects(folder: Folder) -> Iterator[Project]:

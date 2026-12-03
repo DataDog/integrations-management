@@ -1237,5 +1237,88 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         self.assertEqual(df_args[4].max_workers, 7)
         self.assertEqual(df_args[4].batch_size, 111)
 
+
+class TestMainPubSubStreams(unittest.TestCase):
+    def setUp(self):
+        self.env = {
+            "DD_API_KEY": "x",
+            "DD_APP_KEY": "y",
+            "DD_SITE": "datad0g.com",
+            "WORKFLOW_ID": "11111111-1111-1111-1111-111111111111",
+        }
+
+    def run_main(self, extra_selections):
+        user_selections = {
+            "service_account_id": "my-sa",
+            "default_project_id": "my-project",
+            "projects": [],
+            "folders": [],
+            "integration_configuration": {
+                "metric_namespace_configs": [],
+                "monitored_resource_configs": [],
+                "account_tags": [],
+                "resource_collection_enabled": True,
+                "automute": False,
+            },
+            **extra_selections,
+        }
+        step_reporter = Mock()
+        workflow_reporter = Mock()
+        workflow_reporter.is_valid_workflow_id.return_value = True
+        workflow_reporter.is_scopes_step_already_completed.return_value = True
+        workflow_reporter.receive_user_selections.return_value = user_selections
+        workflow_reporter.report_step.side_effect = lambda *_a, **_k: _step_ctx(
+            step_reporter
+        )
+
+        with patch("gcp_integration_quickstart.main.signal.signal"), patch(
+            "gcp_integration_quickstart.main.WorkflowReporter",
+            return_value=workflow_reporter,
+        ), patch(
+            "gcp_integration_quickstart.main.find_or_create_service_account",
+            return_value="sa@my-project.iam.gserviceaccount.com",
+        ), patch("gcp_integration_quickstart.main.assign_delegate_permissions"), patch(
+            "gcp_integration_quickstart.main.create_integration_with_permissions",
+            return_value="account-ref-id",
+        ) as mock_create_integration, patch(
+            "gcp_integration_quickstart.main.setup_pubsub_streams"
+        ) as mock_setup_streams, patch.dict(os.environ, self.env, clear=True):
+            main()
+
+        steps = [c.args[0] for c in workflow_reporter.report_step.call_args_list]
+        return mock_create_integration, mock_setup_streams, steps
+
+    def test_runs_after_integration_with_new_account_id(self):
+        mock_create_integration, mock_setup_streams, steps = self.run_main(
+            {
+                "pubsub_streams": [
+                    {
+                        "product": "cloudchanges",
+                        "hub_project_id": "my-project",
+                        "source": {"type": "asset_feed"},
+                    }
+                ]
+            }
+        )
+
+        mock_create_integration.assert_called_once()
+        mock_setup_streams.assert_called_once()
+        args = mock_setup_streams.call_args.args
+        self.assertEqual(args[1][0].product, "cloudchanges")
+        self.assertEqual(args[2], "sa@my-project.iam.gserviceaccount.com")
+        self.assertEqual(args[3], "account-ref-id")
+        self.assertLess(
+            steps.index("create_integration_with_permissions"),
+            steps.index("create_pubsub_streams"),
+        )
+
+    def test_skipped_when_absent_or_empty(self):
+        for extra in ({}, {"pubsub_streams": []}):
+            with self.subTest(extra=extra):
+                _, mock_setup_streams, steps = self.run_main(extra)
+
+                mock_setup_streams.assert_not_called()
+                self.assertNotIn("create_pubsub_streams", steps)
+
 if __name__ == "__main__":
     unittest.main()
