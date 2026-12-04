@@ -4,7 +4,7 @@
 
 import json
 from dataclasses import asdict
-from typing import Optional
+from typing import Optional, Sequence
 
 from gcp_shared.gcloud import GcloudCmd, gcloud
 from gcp_shared.models import ConfigurationScope
@@ -74,9 +74,12 @@ CUSTOM_ORG_ROLE_PERMISSIONS: list[str] = [
 ]
 
 def assign_organization_permissions(
-        step_reporter:StepStatusReporter, service_account_email: str, project_id:str
+        step_reporter:StepStatusReporter,
+        service_account_email: str,
+        project_id:str,
+        additional_org_roles: Sequence[str] = (),
 ) -> None:
-    """Assign a custom role for org folder resource collection"""
+    """Assign a custom role for org folder resource collection, plus any additional org-level roles."""
 
     step_reporter.report(message=f"Assigning custom role for org folder resource collection for organization that houses project '{project_id}'")
 
@@ -147,7 +150,21 @@ def assign_organization_permissions(
         .param("--condition", "None")
         .flag("--quiet")
     )
-    
+
+    for role in additional_org_roles:
+        step_reporter.report(
+            message=f"Assigning role [{role}] to service account '{service_account_email}' on organization '{org_id}'"
+        )
+
+        gcloud(
+            GcloudCmd("organizations", "add-iam-policy-binding")
+            .arg(org_id)
+            .param("--member", f"serviceAccount:{service_account_email}")
+            .param("--role", role)
+            .param("--condition", "None")
+            .flag("--quiet")
+        )
+
 
 def assign_delegate_permissions(
     step_reporter: StepStatusReporter, service_account_email: str, project_id: str

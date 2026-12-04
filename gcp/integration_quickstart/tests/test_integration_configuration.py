@@ -248,6 +248,47 @@ class TestAssignOrganizationPermissions(unittest.TestCase):
         self.assertTrue(actual_commands[2].startswith("iam roles update"))
 
     @patch("gcp_integration_quickstart.integration_configuration.gcloud")
+    def test_assign_organization_permissions_with_additional_org_roles(self, mock_gcloud):
+        """Test assign_organization_permissions binds additional org-level roles after the custom role."""
+
+        mock_gcloud.side_effect = [
+            [{"id": "org-123", "type": "organization"}],
+            [{"name": f"organizations/org-123/roles/{CUSTOM_ORG_ROLE_ID}"}],
+            None,
+            None,
+            None,
+            None,
+        ]
+
+        step_reporter = Mock()
+
+        assign_organization_permissions(
+            step_reporter,
+            "test-sa@test-project.iam.gserviceaccount.com",
+            "test-project",
+            ["roles/first.role", "roles/second.role"],
+        )
+
+        actual_commands = [str(call[0][0]) for call in mock_gcloud.call_args_list]
+
+        self.assertEqual(len(actual_commands), 6)
+        for i, role in [(4, "roles/first.role"), (5, "roles/second.role")]:
+            self.assertEqual(
+                actual_commands[i],
+                str(
+                    GcloudCmd("organizations", "add-iam-policy-binding")
+                    .arg("org-123")
+                    .param(
+                        "--member",
+                        "serviceAccount:test-sa@test-project.iam.gserviceaccount.com",
+                    )
+                    .param("--role", role)
+                    .param("--condition", "None")
+                    .flag("--quiet")
+                ),
+            )
+
+    @patch("gcp_integration_quickstart.integration_configuration.gcloud")
     def test_assign_organization_permissions_no_org_found(self, mock_gcloud):
         """Test assign_organization_permissions when no organization ancestor can be found."""
 
@@ -652,9 +693,133 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
             step_reporter,
             "sa@my-project.iam.gserviceaccount.com",
             "my-project",
+            (),
         )
         mock_create_integration.assert_called_once()
         mock_create_logs_forwarding.assert_not_called()
+
+    @patch("gcp_integration_quickstart.main.signal.signal")
+    @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
+    @patch("gcp_integration_quickstart.main.create_integration_with_permissions")
+    @patch("gcp_integration_quickstart.main.assign_organization_permissions")
+    @patch("gcp_integration_quickstart.main.assign_delegate_permissions")
+    @patch("gcp_integration_quickstart.main.find_or_create_service_account")
+    @patch("gcp_integration_quickstart.main.WorkflowReporter")
+    def test_main_passes_required_org_roles_to_organization_permissions(
+        self,
+        mock_workflow_reporter_cls,
+        mock_find_or_create_sa,
+        _mock_assign_delegate,
+        mock_assign_organization_permissions,
+        mock_create_integration,
+        _mock_create_logs_forwarding,
+        _mock_signal,
+    ):
+        user_selections = {
+            "service_account_id": "my-sa",
+            "default_project_id": "my-project",
+            "projects": [],
+            "folders": [],
+            "integration_configuration": {
+                "metric_namespace_configs": [],
+                "monitored_resource_configs": [],
+                "account_tags": [],
+                "resource_collection_enabled": True,
+                "automute": False,
+                "is_org_folder_resource_collection_enabled": True,
+            },
+            "product_requirements": {
+                "required_roles": ["roles/project.role"],
+                "required_apis": [],
+                "required_org_roles": ["roles/org.role"],
+            },
+        }
+
+        step_reporter = Mock()
+
+        workflow_reporter = Mock()
+        workflow_reporter.is_valid_workflow_id.return_value = True
+        workflow_reporter.is_scopes_step_already_completed.return_value = True
+        workflow_reporter.receive_user_selections.return_value = user_selections
+        workflow_reporter.report_step.side_effect = lambda *_a, **_k: _step_ctx(
+            step_reporter
+        )
+
+        mock_workflow_reporter_cls.return_value = workflow_reporter
+        mock_find_or_create_sa.return_value = "sa@my-project.iam.gserviceaccount.com"
+
+        with patch.dict(os.environ, self.env, clear=True):
+            main()
+
+        mock_assign_organization_permissions.assert_called_once_with(
+            step_reporter,
+            "sa@my-project.iam.gserviceaccount.com",
+            "my-project",
+            ["roles/org.role"],
+        )
+        self.assertEqual(
+            mock_create_integration.call_args[0][4],
+            ProductRequirements(
+                required_roles=["roles/project.role"],
+                required_apis=[],
+                required_org_roles=["roles/org.role"],
+            ),
+        )
+
+    @patch("gcp_integration_quickstart.main.signal.signal")
+    @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
+    @patch("gcp_integration_quickstart.main.create_integration_with_permissions")
+    @patch("gcp_integration_quickstart.main.assign_organization_permissions")
+    @patch("gcp_integration_quickstart.main.assign_delegate_permissions")
+    @patch("gcp_integration_quickstart.main.find_or_create_service_account")
+    @patch("gcp_integration_quickstart.main.WorkflowReporter")
+    def test_main_skips_required_org_roles_when_org_folder_collection_disabled(
+        self,
+        mock_workflow_reporter_cls,
+        mock_find_or_create_sa,
+        _mock_assign_delegate,
+        mock_assign_organization_permissions,
+        mock_create_integration,
+        _mock_create_logs_forwarding,
+        _mock_signal,
+    ):
+        user_selections = {
+            "service_account_id": "my-sa",
+            "default_project_id": "my-project",
+            "projects": [],
+            "folders": [],
+            "integration_configuration": {
+                "metric_namespace_configs": [],
+                "monitored_resource_configs": [],
+                "account_tags": [],
+                "resource_collection_enabled": True,
+                "automute": False,
+            },
+            "product_requirements": {
+                "required_roles": [],
+                "required_apis": [],
+                "required_org_roles": ["roles/org.role"],
+            },
+        }
+
+        step_reporter = Mock()
+
+        workflow_reporter = Mock()
+        workflow_reporter.is_valid_workflow_id.return_value = True
+        workflow_reporter.is_scopes_step_already_completed.return_value = True
+        workflow_reporter.receive_user_selections.return_value = user_selections
+        workflow_reporter.report_step.side_effect = lambda *_a, **_k: _step_ctx(
+            step_reporter
+        )
+
+        mock_workflow_reporter_cls.return_value = workflow_reporter
+        mock_find_or_create_sa.return_value = "sa@my-project.iam.gserviceaccount.com"
+
+        with patch.dict(os.environ, self.env, clear=True):
+            main()
+
+        mock_assign_organization_permissions.assert_not_called()
+        mock_create_integration.assert_called_once()
 
     @patch("gcp_integration_quickstart.integration_configuration.create_dataflow_job")
     @patch(

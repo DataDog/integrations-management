@@ -103,23 +103,24 @@ def main():
 
     integration_configuration = IntegrationConfiguration(**user_selections["integration_configuration"])
 
-    if integration_configuration.is_org_folder_resource_collection_enabled: 
+    product_requirements: Optional[ProductRequirements] = (
+        ProductRequirements(**user_selections["product_requirements"])
+        if "product_requirements" in user_selections
+        else None
+    )
+
+    if integration_configuration.is_org_folder_resource_collection_enabled:
         with workflow_reporter.report_step(OnboardingStep.CREATE_CUSTOM_ORG_ROLE) as step_reporter:
             assign_organization_permissions(
                 step_reporter,
                 service_account_email,
                 default_project_id,
+                product_requirements.required_org_roles if product_requirements else (),
             )
 
     with workflow_reporter.report_step(
         OnboardingStep.CREATE_INTEGRATION_WITH_PERMISSIONS
     ) as step_reporter:
-        product_requirements: Optional[ProductRequirements] = (
-            ProductRequirements(**user_selections["product_requirements"])
-            if "product_requirements" in user_selections
-            else None
-        )
-
         create_integration_with_permissions(
             step_reporter,
             service_account_email,

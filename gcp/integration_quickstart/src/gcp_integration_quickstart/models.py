@@ -27,6 +27,8 @@ class ProductRequirements:
 
     required_roles: list[str]
     required_apis: list[str]
+    # Granted at the organization level, only when org/folder resource collection is enabled.
+    required_org_roles: list[str] = field(default_factory=list)
 
 
 @dataclass
