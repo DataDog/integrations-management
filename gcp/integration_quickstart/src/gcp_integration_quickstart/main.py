@@ -13,6 +13,7 @@ from gcp_shared.models import (
     Project,
     from_dict_recursive,
 )
+from gcp_shared.pubsub_streams import parse_pubsub_streams, setup_pubsub_streams
 from gcp_shared.reporter import WorkflowReporter
 from gcp_shared.scopes import collect_configuration_scopes
 from gcp_shared.service_accounts import find_or_create_service_account
@@ -44,6 +45,7 @@ class OnboardingStep(str, Enum):
     CREATE_CUSTOM_ORG_ROLE = "create_custom_organization_role"
     CREATE_INTEGRATION_WITH_PERMISSIONS = "create_integration_with_permissions"
     CREATE_LOGS_FORWARDING_INTEGRATION = "create_logs_forwarding_integration"
+    CREATE_PUBSUB_STREAMS = "create_pubsub_streams"
 
 
 def main():
@@ -120,7 +122,7 @@ def main():
             else None
         )
 
-        create_integration_with_permissions(
+        account_id = create_integration_with_permissions(
             step_reporter,
             service_account_email,
             integration_configuration,
@@ -141,6 +143,18 @@ def main():
                 service_account_email,
                 logs_forwarding_configuration,
                 default_project_id,
+                configuration_scope,
+            )
+
+    if pubsub_streams := parse_pubsub_streams(user_selections.get("pubsub_streams")):
+        with workflow_reporter.report_step(
+            OnboardingStep.CREATE_PUBSUB_STREAMS
+        ) as step_reporter:
+            setup_pubsub_streams(
+                step_reporter,
+                pubsub_streams,
+                service_account_email,
+                account_id,
                 configuration_scope,
             )
 
