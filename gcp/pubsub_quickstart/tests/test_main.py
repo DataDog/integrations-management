@@ -53,6 +53,9 @@ def _selections(**overrides: Any) -> dict[str, Any]:
 
 
 class TestMain(unittest.TestCase):
+    def setUp(self):
+        self.fetch_projects = lambda reference_id: {"hub", "other-monitored"}
+
     def run_main(self, selections, valid_workflow=True):
         step_reporter = Mock()
         failures: dict[str, Exception] = {}
@@ -69,7 +72,10 @@ class TestMain(unittest.TestCase):
             return_value=workflow_reporter,
         ) as mock_reporter_cls, patch(
             "gcp_pubsub_quickstart.main.setup_pubsub_streams"
-        ) as mock_setup, patch.dict(os.environ, ENV, clear=True):
+        ) as mock_setup, patch(
+            "gcp_pubsub_quickstart.main.fetch_account_project_ids",
+            side_effect=self.fetch_projects,
+        ), patch.dict(os.environ, ENV, clear=True):
             error = None
             try:
                 main()
@@ -90,6 +96,22 @@ class TestMain(unittest.TestCase):
         self.assertEqual(args[2], "sa@hub.iam.gserviceaccount.com")
         self.assertEqual(args[3], "account-ref-id")
         self.assertEqual([p.id for p in args[4].projects], ["hub"])
+        self.assertEqual(
+            mock_setup.call_args.kwargs["hub_project_ids"], {"hub", "other-monitored"}
+        )
+
+    def test_unknown_account_fails_the_selections_step(self):
+        def fetch_projects(reference_id):
+            raise RuntimeError("Datadog GCP account 'account-ref-id' was not found")
+
+        self.fetch_projects = fetch_projects
+
+        _, mock_setup, steps, failures, error = self.run_main(_selections())
+
+        self.assertIsInstance(error, RuntimeError)
+        self.assertIn("selections", failures)
+        self.assertNotIn("create_pubsub_streams", steps)
+        mock_setup.assert_not_called()
 
     def test_missing_account_fails_the_selections_step(self):
         for missing in ("service_account_email", "service_account_reference_id"):

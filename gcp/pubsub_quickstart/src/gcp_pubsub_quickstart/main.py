@@ -10,7 +10,11 @@ import sys
 from enum import Enum
 
 from gcp_shared.models import ConfigurationScope, Project, from_dict_recursive
-from gcp_shared.pubsub_streams import parse_pubsub_streams, setup_pubsub_streams
+from gcp_shared.pubsub_streams import (
+    fetch_account_project_ids,
+    parse_pubsub_streams,
+    setup_pubsub_streams,
+)
 from gcp_shared.reporter import WorkflowReporter
 from gcp_shared.scopes import collect_configuration_scopes
 
@@ -66,6 +70,7 @@ def main():
         pubsub_streams = parse_pubsub_streams(user_selections.get("pubsub_streams"))
         if not pubsub_streams:
             raise RuntimeError("no Pub/Sub stream was selected")
+        monitored_project_ids = fetch_account_project_ids(service_account_reference_id)
 
     configuration_scope = ConfigurationScope(
         projects=[
@@ -85,6 +90,7 @@ def main():
             service_account_email,
             service_account_reference_id,
             configuration_scope,
+            hub_project_ids=monitored_project_ids,
         )
 
     print("Script succeeded. You may exit this shell.")

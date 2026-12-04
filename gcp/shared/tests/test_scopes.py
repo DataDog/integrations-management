@@ -2,12 +2,14 @@
 
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2025 Datadog, Inc.
 
+import json
 import unittest
 from unittest.mock import Mock, patch
 
 from gcp_shared.models import Folder, Project
 from gcp_shared.scopes import (
     collect_configuration_scopes,
+    fetch_feed_organizations,
     fetch_folders,
     fetch_iam_permissions_for,
 )
@@ -332,6 +334,101 @@ class TestCollectConfigurationScopes(unittest.TestCase):
             "GET", "/api/v2/integration/gcp/accounts"
         )
 
+
+
+class TestFetchFeedOrganizations(unittest.TestCase):
+    """Test the fetch_feed_organizations function."""
+
+    def fake_request(self, search_pages, granted):
+        pages = iter(search_pages)
+
+        def request(method, url, body=None, headers=None):
+            if url.endswith("organizations:search"):
+                return json.dumps(next(pages)), 200
+            organization_id = url.split("/")[-1].split(":")[0]
+            if organization_id not in granted:
+                return json.dumps({}), 200
+            return json.dumps({"permissions": ["cloudasset.feeds.create"]}), 200
+
+        return request
+
+    def test_keeps_active_organizations_where_feeds_can_be_created(self):
+        search_pages = [
+            {
+                "organizations": [
+                    {"name": "organizations/1", "displayName": "one.com", "lifecycleState": "ACTIVE"},
+                    {"name": "organizations/2", "displayName": "two.com", "lifecycleState": "ACTIVE"},
+                ],
+                "nextPageToken": "next",
+            },
+            {
+                "organizations": [
+                    {"name": "organizations/3", "displayName": "three.com", "lifecycleState": "DELETE_REQUESTED"},
+                    {"name": "organizations/4", "displayName": "four.com"},
+                ]
+            },
+        ]
+        with patch(
+            "gcp_shared.scopes.request",
+            side_effect=self.fake_request(search_pages, granted={"1", "3", "4"}),
+        ) as mock_request:
+            organizations = fetch_feed_organizations("token")
+
+        self.assertEqual(
+            organizations, [{"id": "1", "name": "one.com"}, {"id": "4", "name": "four.com"}]
+        )
+        search_bodies = [
+            c.args[2] for c in mock_request.call_args_list if c.args[1].endswith(":search")
+        ]
+        self.assertEqual(search_bodies, [{"pageSize": 100}, {"pageSize": 100, "pageToken": "next"}])
+
+    def test_search_failure_hides_organizations(self):
+        for side_effect in (
+            lambda *a, **k: ("forbidden", 403),
+            RuntimeError("HTTP error 503"),
+        ):
+            with self.subTest(side_effect=side_effect):
+                with patch("gcp_shared.scopes.request", side_effect=side_effect):
+                    self.assertEqual(fetch_feed_organizations("token"), [])
+
+    def test_permission_check_failure_hides_the_organization(self):
+        def request(method, url, body=None, headers=None):
+            if url.endswith("organizations:search"):
+                return json.dumps({"organizations": [{"name": "organizations/1"}]}), 200
+            return "error", 500
+
+        with patch("gcp_shared.scopes.request", side_effect=request):
+            self.assertEqual(fetch_feed_organizations("token"), [])
+
+    @patch("gcp_shared.scopes.fetch_feed_organizations")
+    @patch("gcp_shared.scopes.filter_configuration_scope")
+    @patch("gcp_shared.scopes.fetch_folders")
+    @patch("gcp_shared.scopes.gcloud")
+    @patch("gcp_shared.scopes.dd_request")
+    def test_collect_configuration_scopes_reports_organizations(
+        self,
+        mock_dd_request,
+        mock_gcloud,
+        mock_fetch_folders,
+        mock_filter,
+        mock_fetch_organizations,
+    ):
+        from gcp_shared.models import ConfigurationScope
+
+        mock_dd_request.return_value = (json.dumps({"data": []}), 200)
+        mock_gcloud.side_effect = [[], {"token": "t"}]
+        mock_fetch_folders.return_value = []
+        mock_filter.return_value = ConfigurationScope(projects=[], folders=[])
+        mock_fetch_organizations.return_value = [{"id": "1", "name": "one.com"}]
+        step_reporter = Mock()
+
+        collect_configuration_scopes(step_reporter)
+
+        mock_fetch_organizations.assert_called_once_with("t")
+        self.assertEqual(
+            step_reporter.report.call_args.kwargs["metadata"]["organizations"],
+            [{"id": "1", "name": "one.com"}],
+        )
 
 if __name__ == "__main__":
     unittest.main()
