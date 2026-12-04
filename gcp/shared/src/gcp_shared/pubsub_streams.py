@@ -195,6 +195,8 @@ def _ensure_subscription(
             .param("--message-retention-duration", SUBSCRIPTION_RETENTION)
             .param("--min-retry-delay", SUBSCRIPTION_MIN_RETRY_DELAY)
             .param("--max-retry-delay", SUBSCRIPTION_MAX_RETRY_DELAY)
+            # GCP deletes a subscription after 31 idle days by default, and the collector treats a missing one as a silent no-op.
+            .param("--expiration-period", "never")
             .flag("--quiet")
         )
 

@@ -127,7 +127,7 @@ class TestSetupPubSubStreams(unittest.TestCase):
             [
                 "pubsub subscriptions create export-asset-changes-to-datadog "
                 f"--topic {TOPIC_PATH} --project {HUB} --message-retention-duration 1d "
-                "--min-retry-delay 10s --max-retry-delay 600s --quiet"
+                "--min-retry-delay 10s --max-retry-delay 600s --expiration-period never --quiet"
             ],
         )
         self.assertEqual(
