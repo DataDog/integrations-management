@@ -78,6 +78,60 @@ def fetch_folders(auth_token: str) -> list[dict[str, Any]]:
     return folders
 
 
+FEED_ORGANIZATION_PERMISSIONS: list[str] = ["cloudasset.feeds.create"]
+
+
+def fetch_feed_organizations(auth_token: str) -> list[dict[str, str]]:
+    """Return the active organizations where the user can create Cloud Asset feeds, as {id, name}.
+
+    Returns an empty list when organizations can't be listed or checked, so callers hide the option.
+    """
+    headers = {
+        "Authorization": f"Bearer {auth_token}",
+        "Content-Type": "application/json",
+    }
+    try:
+        organizations: list[dict[str, Any]] = []
+        body: dict[str, Any] = {"pageSize": 100}
+        while True:
+            response, status = request(
+                "POST",
+                "https://cloudresourcemanager.googleapis.com/v1/organizations:search",
+                body,
+                headers=headers,
+            )
+            if status != 200:
+                return []
+            json_response = json.loads(response)
+            organizations.extend(json_response.get("organizations", []))
+            if not json_response.get("nextPageToken"):
+                break
+            body = {"pageSize": 100, "pageToken": json_response["nextPageToken"]}
+
+        feed_organizations = []
+        for organization in organizations:
+            if organization.get("lifecycleState", "ACTIVE") != "ACTIVE":
+                continue
+            organization_id = organization.get("name", "").split("/")[-1]
+            response, status = request(
+                "POST",
+                f"https://cloudresourcemanager.googleapis.com/v1/organizations/{organization_id}:testIamPermissions",
+                {"permissions": FEED_ORGANIZATION_PERMISSIONS},
+                headers=headers,
+            )
+            granted = set(json.loads(response).get("permissions", [])) if status == 200 else set()
+            if all(p in granted for p in FEED_ORGANIZATION_PERMISSIONS):
+                feed_organizations.append(
+                    {
+                        "id": organization_id,
+                        "name": organization.get("displayName") or organization_id,
+                    }
+                )
+        return feed_organizations
+    except (RuntimeError, ValueError):
+        return []
+
+
 def filter_configuration_scope(
     token: str,
     configuration_scope: ConfigurationScope,
@@ -204,5 +258,6 @@ def collect_configuration_scopes(step_reporter: StepStatusReporter) -> None:
         metadata={
             "folders": list(map(asdict, filtered_configuration.folders)),
             "projects": list(map(asdict, filtered_configuration.projects)),
+            "organizations": fetch_feed_organizations(token),
         },
     )
