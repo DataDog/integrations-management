@@ -11,6 +11,7 @@ from gcp_shared.gcloud import CommandResult
 from gcp_shared.models import ConfigurationScope, Folder, Project
 from gcp_shared.pubsub_streams import (
     PubSubStream,
+    fetch_account_project_ids,
     parse_pubsub_streams,
     setup_pubsub_streams,
 )
@@ -39,6 +40,10 @@ def _scope() -> ConfigurationScope:
             )
         ],
     )
+
+
+def _feed(name: str, topic: str) -> dict[str, Any]:
+    return {"name": name, "feedOutputConfig": {"pubsubDestination": {"topic": topic}}}
 
 
 def _cloudchanges_stream(**overrides: Any) -> PubSubStream:
@@ -88,21 +93,41 @@ def _fail(error: str) -> CommandResult:
 
 
 class TestSetupPubSubStreams(unittest.TestCase):
-    def run_setup(self, fake: FakeGcloud, streams, patch_status: int = 201):
+    def run_setup(
+        self,
+        fake: FakeGcloud,
+        streams,
+        patch_status: int = 201,
+        organizations: Optional[dict[str, str]] = None,
+        scope: Optional[ConfigurationScope] = None,
+        hub_project_ids: Optional[set[str]] = None,
+    ):
         dd_request = Mock(return_value=(json.dumps({"data": {}}), patch_status))
         step_reporter = Mock()
         with patch("gcp_shared.pubsub_streams.try_gcloud", fake.try_gcloud), patch(
             "gcp_shared.pubsub_streams.gcloud", fake.gcloud
-        ), patch("gcp_shared.pubsub_streams.dd_request", dd_request):
+        ), patch("gcp_shared.pubsub_streams.dd_request", dd_request), patch(
+            "gcp_shared.pubsub_streams.feed_organizations",
+            return_value=organizations or {},
+        ):
             error = None
             try:
                 setup_pubsub_streams(
-                    step_reporter, streams, SA_EMAIL, ACCOUNT_ID, _scope()
+                    step_reporter,
+                    streams,
+                    SA_EMAIL,
+                    ACCOUNT_ID,
+                    scope or _scope(),
+                    hub_project_ids,
                 )
             except RuntimeError as e:
                 error = e
         messages = [
             c.kwargs.get("message") or "" for c in step_reporter.report.call_args_list
+        ]
+        self.metadata = [
+            c.kwargs.get("metadata") for c in step_reporter.report.call_args_list
+            if c.kwargs.get("metadata")
         ]
         return dd_request, messages, error
 
@@ -199,11 +224,11 @@ class TestSetupPubSubStreams(unittest.TestCase):
     def test_existing_feed_on_another_topic_is_left_alone(self):
         fake = FakeGcloud(
             {
-                "asset feeds describe export-asset-changes-to-datadog --folder f1": _ok(
-                    {"feedOutputConfig": {"pubsubDestination": {"topic": "projects/x/topics/y"}}}
+                "asset feeds list --folder f1": _ok(
+                    {"feeds": [_feed("folders/f1/feeds/export-asset-changes-to-datadog", "projects/x/topics/y")]}
                 ),
-                f"asset feeds describe export-asset-changes-to-datadog --project {HUB}": _ok(
-                    {"feedOutputConfig": {"pubsubDestination": {"topic": TOPIC_PATH}}}
+                f"asset feeds list --project {HUB}": _ok(
+                    {"feeds": [_feed("projects/1/feeds/export-asset-changes-to-datadog", TOPIC_PATH)]}
                 ),
             }
         )
@@ -308,16 +333,265 @@ class TestSetupPubSubStreams(unittest.TestCase):
         self.assertEqual(fake.commands, [])
         dd_request.assert_not_called()
 
-    def test_unsupported_source_type_fails_the_stream(self):
+    def test_unsupported_source_type_is_skipped_before_creating_anything(self):
         fake = FakeGcloud()
 
-        dd_request, _, error = self.run_setup(
+        dd_request, messages, error = self.run_setup(
             fake, [_cloudchanges_stream(source={"type": "something_else"})]
         )
 
-        self.assertIsNotNone(error)
-        self.assertEqual(fake.started_with("asset feeds"), [])
+        self.assertIsNone(error)
+        self.assertEqual(fake.commands, [])
         dd_request.assert_not_called()
+        self.assertTrue(any("unsupported source type" in m for m in messages))
+
+    def test_reuses_any_feed_that_already_publishes_to_the_topic(self):
+        fake = FakeGcloud(
+            {
+                "asset feeds list --folder f1": _ok(
+                    {"feeds": [_feed("folders/f1/feeds/datadog-resource-changes", TOPIC_PATH)]}
+                ),
+            }
+        )
+
+        dd_request, messages, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            [c for c in fake.started_with("asset feeds create") if "--folder f1" in c], []
+        )
+        self.assertTrue(any("Reusing asset feed 'datadog-resource-changes'" in m for m in messages))
+        dd_request.assert_called_once()
+
+    def test_two_feeds_to_the_topic_in_one_scope_are_reported_as_duplicates(self):
+        fake = FakeGcloud(
+            {
+                f"asset feeds list --project {HUB}": _ok(
+                    {
+                        "feeds": [
+                            _feed("projects/1/feeds/datadog-resource-changes", TOPIC_PATH),
+                            _feed("projects/1/feeds/kevin_test_feed", TOPIC_PATH),
+                        ]
+                    }
+                ),
+            }
+        )
+
+        _, messages, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertIn(
+            {
+                "duplicate_asset_feeds": [
+                    "projects/1/feeds/datadog-resource-changes",
+                    "projects/1/feeds/kevin_test_feed",
+                ]
+            },
+            self.metadata,
+        )
+        self.assertEqual(fake.started_with("asset feeds delete"), [])
+
+    def test_organization_creates_one_feed_and_no_folder_or_project_feeds(self):
+        fake = FakeGcloud()
+
+        dd_request, _, error = self.run_setup(
+            fake,
+            [_cloudchanges_stream(source={"type": "asset_feed", "organization_id": "123"})],
+            organizations={"123": "example.com"},
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            fake.started_with("asset feeds create"),
+            [
+                "asset feeds create export-asset-changes-to-datadog --organization 123 "
+                f"--billing-project {HUB} --pubsub-topic {TOPIC_PATH} --asset-types '.*' "
+                "--content-type resource --quiet"
+            ],
+        )
+        dd_request.assert_called_once()
+
+    def test_organization_mode_warns_about_folder_and_project_feeds_to_the_topic(self):
+        fake = FakeGcloud(
+            {
+                f"asset feeds list --project {HUB}": _ok(
+                    {"feeds": [_feed("projects/1/feeds/export-asset-changes-to-datadog", TOPIC_PATH)]}
+                ),
+            }
+        )
+
+        _, messages, error = self.run_setup(
+            fake,
+            [_cloudchanges_stream(source={"type": "asset_feed", "organization_id": "123"})],
+            organizations={"123": "example.com"},
+        )
+
+        self.assertIsNone(error)
+        self.assertIn(
+            {"duplicate_asset_feeds": ["projects/1/feeds/export-asset-changes-to-datadog"]},
+            self.metadata,
+        )
+        self.assertTrue(any(m.startswith(f"Changes from project '{HUB}'") for m in messages))
+        self.assertEqual(fake.started_with("asset feeds delete"), [])
+
+    def test_folder_mode_does_not_look_for_organization_feeds(self):
+        fake = FakeGcloud()
+
+        _, _, error = self.run_setup(
+            fake, [_cloudchanges_stream()], organizations={"123": "example.com"}
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(fake.started_with("asset feeds list --organization"), [])
+
+    def test_feed_listing_failure_falls_back_to_our_feed(self):
+        fake = FakeGcloud(
+            {
+                "asset feeds list --folder f1": _fail("PERMISSION_DENIED"),
+                "asset feeds describe export-asset-changes-to-datadog --folder f1": _ok(
+                    _feed("folders/f1/feeds/export-asset-changes-to-datadog", TOPIC_PATH)
+                ),
+            }
+        )
+
+        dd_request, messages, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            [c for c in fake.started_with("asset feeds create") if "--folder f1" in c], []
+        )
+        self.assertTrue(
+            any("Could not list the asset feeds in folder 'folder-one'" in m for m in messages)
+        )
+        self.assertTrue(
+            any(
+                "Reusing asset feed 'export-asset-changes-to-datadog' in folder 'folder-one'" in m
+                for m in messages
+            )
+        )
+        dd_request.assert_called_once()
+
+    def test_feed_listing_failure_without_our_feed_creates_it(self):
+        fake = FakeGcloud({"asset feeds list --folder f1": _fail("PERMISSION_DENIED")})
+
+        dd_request, _, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            len([c for c in fake.started_with("asset feeds create") if "--folder f1" in c]), 1
+        )
+        dd_request.assert_called_once()
+
+    def test_organization_the_user_cannot_use_is_skipped(self):
+        for organization_id in ("999", "not-a-number"):
+            with self.subTest(organization_id=organization_id):
+                fake = FakeGcloud()
+
+                dd_request, messages, error = self.run_setup(
+                    fake,
+                    [
+                        _cloudchanges_stream(
+                            source={"type": "asset_feed", "organization_id": organization_id}
+                        )
+                    ],
+                    organizations={"123": "example.com"},
+                )
+
+                self.assertIsNone(error)
+                self.assertEqual(fake.commands, [])
+                dd_request.assert_not_called()
+                self.assertTrue(any("organization" in m for m in messages))
+
+    def test_failed_organization_feed_fails_the_stream(self):
+        fake = FakeGcloud(
+            {"asset feeds create": _fail("ERROR: PERMISSION_DENIED: cloudasset.feeds.create")}
+        )
+
+        dd_request, _, error = self.run_setup(
+            fake,
+            [_cloudchanges_stream(source={"type": "asset_feed", "organization_id": "123"})],
+            organizations={"123": "example.com"},
+        )
+
+        self.assertIsNotNone(error)
+        self.assertIn(
+            {"skipped_asset_feed_scopes": ["organization 'example.com'"]}, self.metadata
+        )
+        dd_request.assert_not_called()
+
+    def test_nested_selected_folder_gets_no_feed(self):
+        inner = Folder(
+            parent_id="f1", id="f2", name="inner", child_scopes=[_project("deep", "f2")]
+        )
+        scope = ConfigurationScope(
+            projects=[_project(HUB)],
+            folders=[
+                Folder(parent_id="org", id="f1", name="outer", child_scopes=[inner]),
+                # Sent again on its own, as a caller might.
+                Folder(parent_id="f1", id="f2", name="inner"),
+                # Its parent folder f3 is selected, but f4 is not in f3's child_scopes.
+                Folder(parent_id="org", id="f3", name="other"),
+                Folder(parent_id="f3", id="f4", name="other-child"),
+            ],
+        )
+        fake = FakeGcloud()
+
+        _, _, error = self.run_setup(fake, [_cloudchanges_stream()], scope=scope)
+
+        self.assertIsNone(error)
+        created = fake.started_with("asset feeds create")
+        self.assertEqual(
+            [c.split()[5] for c in created if "--folder" in c], ["f1", "f3"]
+        )
+
+    def test_standalone_hub_must_be_monitored_by_the_account(self):
+        fake = FakeGcloud()
+
+        dd_request, messages, error = self.run_setup(
+            fake, [_cloudchanges_stream()], hub_project_ids={"some-other-project"}
+        )
+
+        self.assertIsNone(error)
+        self.assertEqual(fake.commands, [])
+        dd_request.assert_not_called()
+        self.assertTrue(any("not monitored by this integration" in m for m in messages))
+
+    def test_standalone_hub_outside_the_selection_is_fine_when_monitored(self):
+        fake = FakeGcloud()
+
+        dd_request, _, error = self.run_setup(
+            fake,
+            [_cloudchanges_stream(hub_project_id="monitored-hub")],
+            hub_project_ids={"monitored-hub"},
+        )
+
+        self.assertIsNone(error)
+        dd_request.assert_called_once()
+
+
+class TestFetchAccountProjectIds(unittest.TestCase):
+    @patch("gcp_shared.pubsub_streams.dd_request")
+    def test_returns_the_accounts_accessible_projects(self, mock_dd_request):
+        mock_dd_request.return_value = (
+            json.dumps(
+                {
+                    "data": [
+                        {"id": "other", "meta": {"accessible_projects": ["x"]}},
+                        {"id": ACCOUNT_ID, "meta": {"accessible_projects": ["a", "b"]}},
+                    ]
+                }
+            ),
+            200,
+        )
+
+        self.assertEqual(fetch_account_project_ids(ACCOUNT_ID), {"a", "b"})
+
+    @patch("gcp_shared.pubsub_streams.dd_request")
+    def test_missing_account_explains_sts_requirement(self, mock_dd_request):
+        mock_dd_request.return_value = (json.dumps({"data": []}), 200)
+
+        with self.assertRaisesRegex(RuntimeError, "STS"):
+            fetch_account_project_ids(ACCOUNT_ID)
 
 
 class TestParsePubSubStreams(unittest.TestCase):
