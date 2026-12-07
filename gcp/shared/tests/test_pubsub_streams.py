@@ -434,23 +434,53 @@ class TestSetupPubSubStreams(unittest.TestCase):
         self.assertTrue(any(m.startswith(f"Changes from project '{HUB}'") for m in messages))
         self.assertEqual(fake.started_with("asset feeds delete"), [])
 
-    def test_folder_mode_warns_about_an_organization_feed_to_the_topic(self):
-        fake = FakeGcloud(
-            {
-                "asset feeds list --organization 123": _ok(
-                    {"feeds": [_feed("organizations/123/feeds/org-feed", TOPIC_PATH)]}
-                ),
-            }
-        )
+    def test_folder_mode_does_not_look_for_organization_feeds(self):
+        fake = FakeGcloud()
 
         _, _, error = self.run_setup(
             fake, [_cloudchanges_stream()], organizations={"123": "example.com"}
         )
 
         self.assertIsNone(error)
-        self.assertIn(
-            {"duplicate_asset_feeds": ["organizations/123/feeds/org-feed"]}, self.metadata
+        self.assertEqual(fake.started_with("asset feeds list --organization"), [])
+
+    def test_feed_listing_failure_falls_back_to_our_feed(self):
+        fake = FakeGcloud(
+            {
+                "asset feeds list --folder f1": _fail("PERMISSION_DENIED"),
+                "asset feeds describe export-asset-changes-to-datadog --folder f1": _ok(
+                    _feed("folders/f1/feeds/export-asset-changes-to-datadog", TOPIC_PATH)
+                ),
+            }
         )
+
+        dd_request, messages, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            [c for c in fake.started_with("asset feeds create") if "--folder f1" in c], []
+        )
+        self.assertTrue(
+            any("Could not list the asset feeds in folder 'folder-one'" in m for m in messages)
+        )
+        self.assertTrue(
+            any(
+                "Reusing asset feed 'export-asset-changes-to-datadog' in folder 'folder-one'" in m
+                for m in messages
+            )
+        )
+        dd_request.assert_called_once()
+
+    def test_feed_listing_failure_without_our_feed_creates_it(self):
+        fake = FakeGcloud({"asset feeds list --folder f1": _fail("PERMISSION_DENIED")})
+
+        dd_request, _, error = self.run_setup(fake, [_cloudchanges_stream()])
+
+        self.assertIsNone(error)
+        self.assertEqual(
+            len([c for c in fake.started_with("asset feeds create") if "--folder f1" in c]), 1
+        )
+        dd_request.assert_called_once()
 
     def test_organization_the_user_cannot_use_is_skipped(self):
         for organization_id in ("999", "not-a-number"):

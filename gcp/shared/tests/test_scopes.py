@@ -334,6 +334,24 @@ class TestCollectConfigurationScopes(unittest.TestCase):
             "GET", "/api/v2/integration/gcp/accounts"
         )
 
+    @patch("gcp_shared.scopes.fetch_feed_organizations")
+    @patch("gcp_shared.scopes.filter_configuration_scope")
+    @patch("gcp_shared.scopes.fetch_folders", return_value=[])
+    @patch("gcp_shared.scopes.gcloud")
+    @patch("gcp_shared.scopes.dd_request", return_value=('{"data": []}', 200))
+    def test_organizations_are_not_looked_up_by_default(
+        self, _dd_request, mock_gcloud, _fetch_folders, mock_filter, mock_fetch_organizations
+    ):
+        mock_gcloud.side_effect = lambda cmd, *_: (
+            {"token": "test-token"} if "auth print-access-token" in str(cmd) else []
+        )
+        mock_filter.return_value = Mock(folders=[], projects=[])
+        step_reporter = Mock()
+
+        collect_configuration_scopes(step_reporter)
+
+        mock_fetch_organizations.assert_not_called()
+        self.assertNotIn("organizations", step_reporter.report.call_args.kwargs["metadata"])
 
 
 class TestFetchFeedOrganizations(unittest.TestCase):
@@ -422,7 +440,7 @@ class TestFetchFeedOrganizations(unittest.TestCase):
         mock_fetch_organizations.return_value = [{"id": "1", "name": "one.com"}]
         step_reporter = Mock()
 
-        collect_configuration_scopes(step_reporter)
+        collect_configuration_scopes(step_reporter, include_feed_organizations=True)
 
         mock_fetch_organizations.assert_called_once_with("t")
         self.assertEqual(

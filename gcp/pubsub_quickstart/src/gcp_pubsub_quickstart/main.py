@@ -56,7 +56,7 @@ def main():
 
     with workflow_reporter.report_step(OnboardingStep.SCOPES) as step_reporter:
         if not workflow_reporter.is_scopes_step_already_completed():
-            collect_configuration_scopes(step_reporter)
+            collect_configuration_scopes(step_reporter, include_feed_organizations=True)
 
     with workflow_reporter.report_step(OnboardingStep.SELECTIONS):
         user_selections = workflow_reporter.receive_user_selections()

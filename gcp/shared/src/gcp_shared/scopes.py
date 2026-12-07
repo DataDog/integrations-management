@@ -192,8 +192,13 @@ def filter_configuration_scope(
     return ConfigurationScope(projects, folders)
 
 
-def collect_configuration_scopes(step_reporter: StepStatusReporter) -> None:
-    """Collect the configuration scopes (projects and folders) for the GCP integration."""
+def collect_configuration_scopes(
+    step_reporter: StepStatusReporter, include_feed_organizations: bool = False
+) -> None:
+    """Collect the configuration scopes (projects and folders) for the GCP integration.
+
+    With include_feed_organizations, also report the organizations where the user can create Cloud Asset feeds.
+    """
     response, status = dd_request("GET", "/api/v2/integration/gcp/accounts")
 
     if status not in (200, 404) or not response:
@@ -254,10 +259,10 @@ def collect_configuration_scopes(step_reporter: StepStatusReporter) -> None:
         ),
     )
 
-    step_reporter.report(
-        metadata={
-            "folders": list(map(asdict, filtered_configuration.folders)),
-            "projects": list(map(asdict, filtered_configuration.projects)),
-            "organizations": fetch_feed_organizations(token),
-        },
-    )
+    metadata: dict[str, Any] = {
+        "folders": list(map(asdict, filtered_configuration.folders)),
+        "projects": list(map(asdict, filtered_configuration.projects)),
+    }
+    if include_feed_organizations:
+        metadata["organizations"] = fetch_feed_organizations(token)
+    step_reporter.report(metadata=metadata)

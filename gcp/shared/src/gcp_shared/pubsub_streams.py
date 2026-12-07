@@ -271,8 +271,8 @@ def create_asset_feeds(
 
     With source.organization_id, one feed covers the organization. Otherwise there is one per selected
     folder and per selected project outside those folders. A feed that already publishes to the topic is
-    reused, whatever its name; a scope that fails is reported and skipped. Feeds elsewhere that would send
-    the same changes twice are reported, never removed.
+    reused, whatever its name; a scope that fails is reported and skipped. Feeds in overlapping selected
+    scopes that publish the same changes again are reported, never removed.
     """
     asset_types = stream.source.get("asset_types") or DEFAULT_ASSET_TYPES
     hub_project_id = stream.hub_project_id
@@ -311,19 +311,20 @@ def create_asset_feeds(
             for project in configuration_scope.projects
             if project.id in folder_project_ids
         ]
-        organizations = [
-            ("--organization", org_id, f"organization '{org_name}'")
-            for org_id, org_name in feed_organizations().items()
-        ]
-        overlapping_scopes = nested_folders + covered_projects + organizations
+        overlapping_scopes = nested_folders + covered_projects
 
     ready_count = 0
     failed_scopes: list[str] = []
     for scope_flag, scope_id, scope_label in scopes:
         feeds = _list_feeds(scope_flag, scope_id, hub_project_id)
-        to_topic = [f for f in feeds or [] if _feed_topic(f) == topic_path]
+        if feeds is None:
+            step_reporter.report(
+                message=f"Could not list the asset feeds in {scope_label}; only checking for '{CLOUDCHANGES_FEED_ID}'."
+            )
+            feeds = _describe_feed(scope_flag, scope_id, hub_project_id)
+        to_topic = [f for f in feeds if _feed_topic(f) == topic_path]
         ours = next(
-            (f for f in feeds or [] if f.get("name", "").endswith(f"/feeds/{CLOUDCHANGES_FEED_ID}")),
+            (f for f in feeds if f.get("name", "").endswith(f"/feeds/{CLOUDCHANGES_FEED_ID}")),
             None,
         )
 
@@ -399,6 +400,17 @@ def _list_feeds(scope_flag: str, scope_id: str, hub_project_id: str) -> Optional
     return result.data if isinstance(result.data, list) else []
 
 
+def _describe_feed(scope_flag: str, scope_id: str, hub_project_id: str) -> list[dict[str, Any]]:
+    """Return our feed in a scope as a one-item list, or an empty list if it can't be read."""
+    result = try_gcloud(
+        GcloudCmd("asset feeds", "describe")
+        .arg(CLOUDCHANGES_FEED_ID)
+        .param(scope_flag, scope_id)
+        .param("--billing-project", hub_project_id)
+    )
+    return [result.data] if result.success and isinstance(result.data, dict) else []
+
+
 def _feed_topic(feed: dict[str, Any]) -> Optional[str]:
     return feed.get("feedOutputConfig", {}).get("pubsubDestination", {}).get("topic")
 
@@ -414,8 +426,8 @@ def _report_duplicates(
     step_reporter.report(
         metadata={"duplicate_asset_feeds": names},
         message=(
-            f"Changes from {scope_label} may arrive more than once: these asset feeds also publish to the topic: "
-            f"{', '.join(names)}. Delete the ones you don't need."
+            f"Changes from {scope_label} are published more than once, which adds Pub/Sub cost. "
+            f"These asset feeds all publish to the topic: {', '.join(names)}. Delete the ones you don't need."
         ),
     )
 
