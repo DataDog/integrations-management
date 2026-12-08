@@ -31,7 +31,7 @@ from .reporter import Reporter
 from .shell import run_command
 
 
-TERRAFORM_VERSION = os.environ.get("TERRAFORM_VERSION", "").strip() or "1.12.2"
+TERRAFORM_VERSION = "1.12.2"
 
 # $HOME/bin persists across Cloud Shell sessions, unlike /usr or /google.
 LOCAL_BIN_DIR = Path.home() / "bin"
@@ -39,6 +39,10 @@ TERRAFORM_BIN = LOCAL_BIN_DIR / "terraform"
 
 _RELEASES_BASE = "https://releases.hashicorp.com/terraform"
 _DOWNLOAD_TIMEOUT = 60
+_MANUAL_INSTALL_HINT = (
+    "Install Terraform manually and re-run the command:\n"
+    "  https://developer.hashicorp.com/terraform/install"
+)
 
 # Digests come from HashiCorp SHA256SUMS files whose signatures were verified
 # with the trusted release key before they were added here.
@@ -104,7 +108,7 @@ def _expected_sha256(version: str, slug: str) -> str:
         raise TerraformError(
             "No trusted Terraform checksum is available",
             f"Terraform {version} ({slug}) is not in the supported checksum map.",
-        )
+        ) from None
 
 
 def _sha256_of(path: Path) -> str:
@@ -203,12 +207,11 @@ def ensure_terraform(reporter: Optional[Reporter] = None) -> None:
 
     try:
         _install_terraform(reporter)
+    except TerraformError as e:
+        detail = f"{e.detail}\n\n{_MANUAL_INSTALL_HINT}" if e.detail else _MANUAL_INSTALL_HINT
+        raise TerraformError(e.message, detail) from None
     except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError) as e:
-        raise TerraformError(
-            "Failed to install Terraform",
-            f"{e}\n\nInstall Terraform manually and re-run the command:\n"
-            "  https://developer.hashicorp.com/terraform/install",
-        )
+        raise TerraformError("Failed to install Terraform", f"{e}\n\n{_MANUAL_INSTALL_HINT}")
 
     _prepend_local_bin_to_path()
     _persist_path()

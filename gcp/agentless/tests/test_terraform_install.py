@@ -34,24 +34,32 @@ class TestTerraformInstallChecksums(unittest.TestCase):
             "f8a0347dc5e68e6d60a9fa2db361762e7943ed084a773f28a981d988ceb6fdc9",
         )
 
-    def test_unknown_version_fails_before_download(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            local_bin, terraform_bin = self.install_paths(Path(temporary))
-            with (
-                patch.object(terraform_install, "TERRAFORM_VERSION", "1.99.0"),
-                patch.object(terraform_install, "LOCAL_BIN_DIR", local_bin),
-                patch.object(terraform_install, "TERRAFORM_BIN", terraform_bin),
-                patch.object(terraform_install, "_download") as download,
-            ):
-                with self.assertRaises(TerraformError):
-                    terraform_install._install_terraform(None)
-            download.assert_not_called()
-            self.assertFalse(local_bin.exists())
+    def test_missing_checksum_points_to_manual_install_before_download(self):
+        with (
+            patch.object(terraform_install, "_terraform_reports_version", return_value=False),
+            patch.object(terraform_install, "_platform_slug", return_value="linux_amd64"),
+            patch.object(terraform_install, "_TRUSTED_SHA256", {}),
+            patch.object(terraform_install, "_download") as download,
+        ):
+            with self.assertRaises(TerraformError) as error:
+                terraform_install.ensure_terraform()
 
-    def test_unsupported_architecture_fails_closed(self):
-        with patch.object(terraform_install.platform, "machine", return_value="riscv64"):
-            with self.assertRaises(TerraformError):
-                terraform_install._platform_slug()
+        download.assert_not_called()
+        self.assertIn("supported checksum map", error.exception.detail)
+        self.assertIn("Install Terraform manually", error.exception.detail)
+
+    def test_unsupported_architecture_points_to_manual_install_before_download(self):
+        with (
+            patch.object(terraform_install, "_terraform_reports_version", return_value=False),
+            patch.object(terraform_install.platform, "machine", return_value="riscv64"),
+            patch.object(terraform_install, "_download") as download,
+        ):
+            with self.assertRaises(TerraformError) as error:
+                terraform_install.ensure_terraform()
+
+        download.assert_not_called()
+        self.assertIn("riscv64", error.exception.detail)
+        self.assertIn("Install Terraform manually", error.exception.detail)
 
     def test_download_is_checked_before_installation(self):
         archive_bytes = self.make_archive()
