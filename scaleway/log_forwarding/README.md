@@ -48,6 +48,7 @@ Scaleway credentials are read from your `scw` CLI config. Run `scw init` if you 
 | `SCW_AUDIT_INSTANCE_IMAGE` | Image for the provisioned instance | `ubuntu_jammy` |
 | `SCW_INSTANCE_USER` | SSH user for the instance | `root` |
 | `SCW_ACCOUNT_NAME` | Name for the Datadog integration account | `SCW_PROJECT_ID` |
+| `SCW_ACCOUNT_TAGS` | Comma-separated `key:value` tags added to the Datadog integration account. When unset, the script sends no `account_tags` | none |
 
 For private-subnet instances, configure `ProxyJump` in `~/.ssh/config`. See [Scaleway SSH bastion docs](https://www.scaleway.com/en/docs/public-gateways/how-to/use-ssh-bastion/).
 
