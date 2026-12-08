@@ -8,8 +8,10 @@ from unittest.mock import MagicMock
 from azure_integration_quickstart.user_selections import (
     AppRegistrationUserSelections,
     LogForwardingUserSelections,
+    StorageMonitoringUserSelections,
     receive_app_registration_selections,
     receive_log_forwarding_selections,
+    receive_storage_monitoring_selections,
 )
 
 from integration_quickstart.tests.dd_test_case import DDTestCase
@@ -123,3 +125,42 @@ class TestReceiveLogForwardingSelections(DDTestCase):
         selections = receive_log_forwarding_selections(EXAMPLE_WORKFLOW_ID)
         self.assert_selections_equal(selections, LFO_SELECTION_OVERLAPPING_ADD)
         self.assertEqual(len(selections.add_subscriptions), 2)
+
+
+class TestReceiveStorageMonitoringSelections(DDTestCase):
+    def setUp(self) -> None:
+        self.dd_request_mock: MagicMock = self.patch("azure_integration_quickstart.user_selections.dd_request")
+        self.patch("azure_integration_quickstart.user_selections.time.sleep")
+
+    def test_waits_for_selections_then_returns_them(self):
+        def status_response(metadata: dict) -> tuple[str, int]:
+            return json.dumps({"data": {"attributes": {"metadata": metadata}}}), 200
+
+        self.dd_request_mock.side_effect = [
+            ERROR_404,
+            status_response({"storage_accounts": []}),
+            status_response(
+                {
+                    "selections": {
+                        "storage_accounts": [{"name": "accounta", "resource_group": "rg"}],
+                        "access_log_event_hubs": [
+                            {"region": "eastus", "namespace": "ns", "name": "hub", "authorization_rule_id": "rule-id"}
+                        ],
+                    }
+                }
+            ),
+        ]
+
+        self.assertEqual(
+            receive_storage_monitoring_selections(EXAMPLE_WORKFLOW_ID),
+            StorageMonitoringUserSelections(["accounta"], {"eastus": ("ns", "hub")}),
+        )
+
+    def test_access_logging_is_off_without_event_hubs(self):
+        self.dd_request_mock.return_value = (
+            json.dumps({"data": {"attributes": {"metadata": {"selections": {"storage_accounts": []}}}}}),
+            200,
+        )
+        self.assertEqual(
+            receive_storage_monitoring_selections(EXAMPLE_WORKFLOW_ID).access_log_event_hubs_by_region, {}
+        )

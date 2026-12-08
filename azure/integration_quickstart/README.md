@@ -4,7 +4,7 @@ This project sets up Datadog's Azure integration for new customers or new scopes
 
 ## Quickstart Variants
 
-This project builds two quickstart executables:
+This project builds three quickstart executables:
 
 #### App Registration Quickstart (`azure_app_registration_quickstart.pyz`)
 - **Purpose**: Complete Azure integration setup
@@ -18,6 +18,14 @@ This project builds two quickstart executables:
 - **Sets up**:
   - Log Forwarder for Log Collection
   - If a Log Forwarder already exists, supports subsequent modification
+
+#### Storage Monitoring Quickstart (`azure_storage_monitoring_quickstart.pyz`)
+- **Purpose**: Storage Monitoring setup, from the Azure onboarding page in Storage Management
+- **Sets up**, for each storage account the user selects:
+  - Last-access tracking, so inventory reports include `LastAccessTime`
+  - A daily Blob Inventory rule added to the storage account's inventory policy, keeping existing rules
+  - `Storage Blob Data Reader` on the inventory container for the Datadog App Registration
+  - (Optional) A diagnostic setting sending blob access logs to the Event Hub the Datadog log forwarder reads, for request metrics by prefix
 
 ## Environment
 
