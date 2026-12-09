@@ -98,7 +98,7 @@ def parse_arguments():
         "--resource-provider-configs",
         type=str,
         default="",
-        help='JSON object of resource providers to forward logs for, e.g. \'{"logs_enabled_default": true, "providers": [{"namespace": "Microsoft.Web", "logs_enabled": false}]}\'',
+        help='Per-resource-provider log forwarding overrides as JSON, e.g. \'{"logs_enabled_default": true, "providers": [{"namespace": "Microsoft.Web", "logs_enabled": false}]}\'',
     )
 
     parser.add_argument(

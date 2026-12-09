@@ -66,7 +66,7 @@ options:
   --resource-tag-filters RESOURCE_TAG_FILTERS
                         Comma separated list of tags to filter resources by
   --resource-provider-configs RESOURCE_PROVIDER_CONFIGS
-                        JSON object of resource providers to forward logs for, e.g. '{"logs_enabled_default": true, "providers": [{"namespace": "Microsoft.Web", "logs_enabled": false}]}'
+                        Per-resource-provider log forwarding overrides as JSON, e.g. '{"logs_enabled_default": true, "providers": [{"namespace": "Microsoft.Web", "logs_enabled": false}]}'
   --pii-scrubber-rules PII_SCRUBBER_RULES
                         YAML formatted list of PII Scrubber Rules
   --datadog-telemetry   Enable Datadog telemetry

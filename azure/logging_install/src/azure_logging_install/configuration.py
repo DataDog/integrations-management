@@ -62,6 +62,9 @@ class Configuration:
     def __post_init__(self):
         """Calculates derived values from user-specified params."""
 
+        # The resources task only treats an empty value as all resource providers enabled, and stops updating on
+        # a value that isn't JSON, so don't store surrounding whitespace.
+        self.resource_provider_configs = self.resource_provider_configs.strip()
         self.monitored_subscriptions: list[str] = [sub.strip() for sub in self.monitored_subs.split(",") if sub.strip()]
         self.all_subscriptions: set[str] = {
             self.control_plane.sub_id,

@@ -152,7 +152,8 @@ def wait_for_rg_delete_if_needed(rg_name: str, subs_to_check: set[str], status: 
 
 def resource_provider_selection_to_configs(selection: Optional[dict]) -> str:
     """Convert the quickstart UI's resource provider selection into the log forwarder's RESOURCE_PROVIDER_CONFIGS setting.
-    Without a selection, the setting is left empty, which the log forwarder treats as all resource providers enabled."""
+    Without a selection, or with every resource provider enabled, the setting is left empty, which the log forwarder
+    treats as all resource providers enabled. That keeps an unchanged selection from updating an existing log forwarder."""
     if not selection:
         return ""
     logs_enabled_default = selection.get("logsEnabledDefault", True)
@@ -165,6 +166,8 @@ def resource_provider_selection_to_configs(selection: Optional[dict]) -> str:
         raise InputParamValidationError(f"Invalid resource provider selection: {selection}")
     # resource provider namespaces are case-insensitive, so drop duplicates and sort for a stable setting
     namespaces = {namespace.strip().casefold(): namespace.strip() for namespace in exceptions if namespace.strip()}
+    if logs_enabled_default and not namespaces:
+        return ""
     return json.dumps(
         {
             "logs_enabled_default": logs_enabled_default,

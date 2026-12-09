@@ -99,6 +99,16 @@ class TestResourceProviderSelectionToConfigs(DDTestCase):
         )
         self.assertEqual(configs, RESOURCE_PROVIDER_CONFIGS)
 
+    def test_default_selection_converts_to_empty_setting(self):
+        """All resource providers enabled is the log forwarder's default, so an unchanged selection doesn't update it."""
+        for selection in (
+            {"logsEnabledDefault": True, "resourceProviderExceptions": []},
+            {"logsEnabledDefault": True, "resourceProviderExceptions": [" "]},
+            {"resourceProviderExceptions": []},
+        ):
+            with self.subTest(selection=selection):
+                self.assertEqual(resource_provider_selection_to_configs(selection), "")
+
     def test_missing_selection_converts_to_empty_setting(self):
         for missing in (None, {}):
             with self.subTest(missing=missing):
@@ -118,6 +128,10 @@ class TestResourceProviderSelectionToConfigs(DDTestCase):
 class TestResourceProviderConfigsToSelection(DDTestCase):
     def test_converts_log_forwarder_setting_to_selection(self):
         self.assertEqual(resource_provider_configs_to_selection(RESOURCE_PROVIDER_CONFIGS), RESOURCE_PROVIDER_SELECTION)
+
+    def test_round_trips_from_empty_setting(self):
+        """An existing log forwarder without the setting reports a selection that converts back to no setting."""
+        self.assertEqual(resource_provider_selection_to_configs(resource_provider_configs_to_selection("")), "")
 
     def test_round_trips(self):
         selection = {"logsEnabledDefault": False, "resourceProviderExceptions": ["Microsoft.KeyVault", "Microsoft.Web"]}
