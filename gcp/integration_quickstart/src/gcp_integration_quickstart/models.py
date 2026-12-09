@@ -53,7 +53,6 @@ class AccessRequirements:
 
     # Granted on each selected project and folder.
     project_roles: list[str] = field(default_factory=list)
-    # Granted on the organization, only when org/folder resource collection is enabled.
     organization_roles: list[str] = field(default_factory=list)
     # Enabled on each monitored project.
     apis: list[str] = field(default_factory=list)

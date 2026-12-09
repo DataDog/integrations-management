@@ -130,9 +130,8 @@ def main():
         with workflow_reporter.report_step(
             OnboardingStep.CREATE_LOGS_FORWARDING_INTEGRATION
         ) as step_reporter:
-            logs_forwarding_configuration = from_selection(
-                LogsForwardingConfiguration,
-                user_selections["logs_forwarding_configuration"],
+            logs_forwarding_configuration = LogsForwardingConfiguration(
+                **user_selections["logs_forwarding_configuration"]
             )
 
             create_logs_forwarding_integration(
