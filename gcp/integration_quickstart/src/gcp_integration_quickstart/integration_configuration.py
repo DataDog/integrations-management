@@ -37,6 +37,7 @@ REQUIRED_APIS: list[str] = [
 
 # Reasons GCP returns when an API that needs billing (compute) is enabled on a
 # project without an open billing account, mapped to why the project is skipped.
+# The check only happens if the APIs to enable include such an API.
 BILLING_DISABLED_REASONS: dict[str, str] = {
     "UREQ_PROJECT_BILLING_NOT_FOUND": "it has no billing account",
     "UREQ_PROJECT_BILLING_NOT_OPEN": "its billing account is not open",

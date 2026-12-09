@@ -75,6 +75,7 @@ def main():
     with workflow_reporter.report_step(OnboardingStep.SELECTIONS):
         user_selections = workflow_reporter.receive_user_selections()
         default_project_id = user_selections["default_project_id"]
+        access_requirements = resolve_access_requirements(user_selections)
     with workflow_reporter.report_step(
         OnboardingStep.CREATE_SERVICE_ACCOUNT
     ) as step_reporter:
@@ -102,7 +103,6 @@ def main():
     )
 
     integration_configuration = IntegrationConfiguration(**user_selections["integration_configuration"])
-    access_requirements = resolve_access_requirements(user_selections)
 
     if integration_configuration.is_org_folder_resource_collection_enabled:
         with workflow_reporter.report_step(OnboardingStep.CREATE_CUSTOM_ORG_ROLE) as step_reporter:
