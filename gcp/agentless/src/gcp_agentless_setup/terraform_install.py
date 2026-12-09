@@ -31,7 +31,7 @@ from .reporter import Reporter
 from .shell import run_command
 
 
-TERRAFORM_VERSION = os.environ.get("TERRAFORM_VERSION", "").strip() or "1.12.2"
+TERRAFORM_VERSION = "1.12.2"
 
 # $HOME/bin persists across Cloud Shell sessions, unlike /usr or /google.
 LOCAL_BIN_DIR = Path.home() / "bin"
@@ -39,6 +39,19 @@ TERRAFORM_BIN = LOCAL_BIN_DIR / "terraform"
 
 _RELEASES_BASE = "https://releases.hashicorp.com/terraform"
 _DOWNLOAD_TIMEOUT = 60
+_MANUAL_INSTALL_HINT = (
+    "Install Terraform manually and re-run the command:\n"
+    "  https://developer.hashicorp.com/terraform/install"
+)
+
+# Digests come from HashiCorp SHA256SUMS files whose signatures were verified
+# with the trusted release key before they were added here.
+_TRUSTED_SHA256 = {
+    "1.12.2": {
+        "linux_amd64": "1eaed12ca41fcfe094da3d76a7e9aa0639ad3409c43be0103ee9f5a1ff4b7437",
+        "linux_arm64": "f8a0347dc5e68e6d60a9fa2db361762e7943ed084a773f28a981d988ceb6fdc9",
+    },
+}
 
 
 def _info(reporter: Optional[Reporter], message: str) -> None:
@@ -72,7 +85,10 @@ def _platform_slug() -> str:
     elif machine in ("aarch64", "arm64"):
         arch = "arm64"
     else:
-        arch = "amd64"
+        raise TerraformError(
+            "Unsupported Terraform platform",
+            f"No trusted Terraform checksum is available for architecture {machine}.",
+        )
     return f"linux_{arch}"
 
 
@@ -84,15 +100,15 @@ def _download(url: str, dest: Path) -> None:
             shutil.copyfileobj(resp, f)
 
 
-def _expected_sha256(sums_url: str, zip_name: str) -> str:
-    """Fetch the official SHA256SUMS file and return the digest for zip_name."""
-    with urllib.request.urlopen(sums_url, timeout=_DOWNLOAD_TIMEOUT) as resp:
-        sums = resp.read().decode("utf-8")
-    for line in sums.splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1] == zip_name:
-            return parts[0]
-    raise TerraformError(f"Checksum for {zip_name} not found in {sums_url}")
+def _expected_sha256(version: str, slug: str) -> str:
+    """Return a trusted digest for a supported Terraform version and platform."""
+    try:
+        return _TRUSTED_SHA256[version][slug]
+    except KeyError:
+        raise TerraformError(
+            "No trusted Terraform checksum is available",
+            f"Terraform {version} ({slug}) is not in the supported checksum map.",
+        ) from None
 
 
 def _sha256_of(path: Path) -> str:
@@ -107,9 +123,8 @@ def _install_terraform(reporter: Optional[Reporter]) -> None:
     """Download, verify, and install Terraform into $HOME/bin."""
     slug = _platform_slug()
     zip_name = f"terraform_{TERRAFORM_VERSION}_{slug}.zip"
-    base = f"{_RELEASES_BASE}/{TERRAFORM_VERSION}"
-    zip_url = f"{base}/{zip_name}"
-    sums_url = f"{base}/terraform_{TERRAFORM_VERSION}_SHA256SUMS"
+    zip_url = f"{_RELEASES_BASE}/{TERRAFORM_VERSION}/{zip_name}"
+    expected = _expected_sha256(TERRAFORM_VERSION, slug)
 
     LOCAL_BIN_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -120,7 +135,6 @@ def _install_terraform(reporter: Optional[Reporter]) -> None:
         _info(reporter, f"Downloading Terraform {TERRAFORM_VERSION} ({slug})...")
         _download(zip_url, zip_path)
 
-        expected = _expected_sha256(sums_url, zip_name)
         actual = _sha256_of(zip_path)
         if actual != expected:
             raise TerraformError(
@@ -193,12 +207,11 @@ def ensure_terraform(reporter: Optional[Reporter] = None) -> None:
 
     try:
         _install_terraform(reporter)
+    except TerraformError as e:
+        detail = f"{e.detail}\n\n{_MANUAL_INSTALL_HINT}" if e.detail else _MANUAL_INSTALL_HINT
+        raise TerraformError(e.message, detail) from None
     except (urllib.error.URLError, OSError, zipfile.BadZipFile, KeyError) as e:
-        raise TerraformError(
-            "Failed to install Terraform",
-            f"{e}\n\nInstall Terraform manually and re-run the command:\n"
-            "  https://developer.hashicorp.com/terraform/install",
-        )
+        raise TerraformError("Failed to install Terraform", f"{e}\n\n{_MANUAL_INSTALL_HINT}")
 
     _prepend_local_bin_to_path()
     _persist_path()
