@@ -6,7 +6,7 @@ import json
 import unittest
 from unittest.mock import Mock, patch
 import os
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 
 from gcp_integration_quickstart.integration_configuration import (
     REQUIRED_APIS,
@@ -17,12 +17,15 @@ from gcp_integration_quickstart.integration_configuration import (
     assign_organization_permissions,
     create_integration_with_permissions,
     create_logs_forwarding_integration,
+    enable_required_apis,
+    resolve_access_requirements,
 )
 
 from gcp_integration_quickstart.models import (
+    AccessRequirements,
     IntegrationConfiguration,
-    ProductRequirements,
     LogsForwardingConfiguration,
+    from_selection,
 )
 
 from gcp_shared.dataflow_models import DataflowConfiguration, ExclusionFilter
@@ -33,7 +36,77 @@ from gcp_shared.models import (
     Project,
 )
 from gcp_shared.service_accounts import find_or_create_service_account
-from gcp_integration_quickstart.main import main
+from gcp_integration_quickstart.main import OnboardingStep, main
+
+BASE_ACCESS_REQUIREMENTS = AccessRequirements(
+    project_roles=REQUIRED_ROLES, apis=REQUIRED_APIS
+)
+
+
+class TestResolveAccessRequirements(unittest.TestCase):
+    """Test the resolve_access_requirements function."""
+
+    def test_uses_access_requirements_as_the_complete_set(self):
+        """Test that access_requirements replaces the base roles and APIs and product requirements."""
+        access_requirements = resolve_access_requirements(
+            {
+                "access_requirements": {
+                    "project_roles": ["roles/a", "roles/b", "roles/a"],
+                    "organization_roles": ["roles/org"],
+                    "apis": ["a.googleapis.com"],
+                    "unknown_field": ["ignored"],
+                },
+                "product_requirements": {
+                    "required_roles": ["roles/product"],
+                    "required_apis": ["product.googleapis.com"],
+                },
+            }
+        )
+
+        self.assertEqual(
+            access_requirements,
+            AccessRequirements(
+                project_roles=["roles/a", "roles/b"],
+                organization_roles=["roles/org"],
+                apis=["a.googleapis.com"],
+            ),
+        )
+
+    def test_adds_product_requirements_to_the_base_without_access_requirements(self):
+        """Test the fallback for setup UIs that send only product_requirements."""
+        access_requirements = resolve_access_requirements(
+            {
+                "product_requirements": {
+                    "required_roles": ["roles/product", REQUIRED_ROLES[0]],
+                    "required_apis": ["product.googleapis.com"],
+                },
+            }
+        )
+
+        self.assertEqual(
+            access_requirements,
+            AccessRequirements(
+                project_roles=REQUIRED_ROLES + ["roles/product"],
+                apis=REQUIRED_APIS + ["product.googleapis.com"],
+            ),
+        )
+
+    def test_uses_the_base_without_any_requirements(self):
+        """Test the fallback for setup UIs that send no requirements."""
+        self.assertEqual(resolve_access_requirements({}), BASE_ACCESS_REQUIREMENTS)
+
+
+class TestFromSelection(unittest.TestCase):
+    """Test the from_selection function."""
+
+    def test_ignores_unknown_keys(self):
+        """Test that a field from a newer setup UI does not stop the script."""
+        self.assertEqual(
+            from_selection(
+                AccessRequirements, {"apis": ["a.googleapis.com"], "new_field": True}
+            ),
+            AccessRequirements(apis=["a.googleapis.com"]),
+        )
 
 
 class TestFindOrCreateServiceAccount(unittest.TestCase):
@@ -248,6 +321,46 @@ class TestAssignOrganizationPermissions(unittest.TestCase):
         self.assertTrue(actual_commands[2].startswith("iam roles update"))
 
     @patch("gcp_integration_quickstart.integration_configuration.gcloud")
+    def test_assign_organization_permissions_with_organization_roles(self, mock_gcloud):
+        """Test assign_organization_permissions binds the organization roles after the custom role."""
+
+        mock_gcloud.side_effect = [
+            [{"id": "org-123", "type": "organization"}],
+            [{"name": f"organizations/org-123/roles/{CUSTOM_ORG_ROLE_ID}"}],
+            None,
+            None,
+            None,
+            None,
+        ]
+
+        assign_organization_permissions(
+            Mock(),
+            "test-sa@test-project.iam.gserviceaccount.com",
+            "test-project",
+            ["roles/first.role", "roles/second.role"],
+        )
+
+        actual_commands = [str(call[0][0]) for call in mock_gcloud.call_args_list]
+
+        self.assertEqual(
+            actual_commands[4:],
+            [
+                str(
+                    GcloudCmd("organizations", "add-iam-policy-binding")
+                    .arg("org-123")
+                    .param(
+                        "--member",
+                        "serviceAccount:test-sa@test-project.iam.gserviceaccount.com",
+                    )
+                    .param("--role", role)
+                    .param("--condition", "None")
+                    .flag("--quiet")
+                )
+                for role in ["roles/first.role", "roles/second.role"]
+            ],
+        )
+
+    @patch("gcp_integration_quickstart.integration_configuration.gcloud")
     def test_assign_organization_permissions_no_org_found(self, mock_gcloud):
         """Test assign_organization_permissions when no organization ancestor can be found."""
 
@@ -326,6 +439,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             configuration_scope,
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         expected_commands = []
@@ -380,10 +494,10 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
     @patch("gcp_integration_quickstart.integration_configuration.try_gcloud")
     @patch("gcp_integration_quickstart.integration_configuration.gcloud")
     @patch("gcp_integration_quickstart.integration_configuration.dd_request")
-    def test_create_integration_with_permissions_with_product_requirements(
+    def test_create_integration_with_permissions_grants_only_the_given_access_requirements(
         self, mock_dd_request, mock_gcloud, mock_try_gcloud
     ):
-        """Test create_integration_with_permissions with additional product requirements."""
+        """Test create_integration_with_permissions grants the given roles and APIs, without the base ones."""
 
         mock_dd_request.return_value = ('{"status": "ok"}', 201)
 
@@ -400,12 +514,9 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
 
         configuration_scope = ConfigurationScope(projects=[project], folders=[])
 
-        additional_required_apis = ["additional-api.googleapis.com"]
-        additional_required_roles = ["roles/additional.role"]
-
-        product_requirements = ProductRequirements(
-            required_apis=additional_required_apis,
-            required_roles=additional_required_roles,
+        access_requirements = AccessRequirements(
+            project_roles=["roles/first.role", "roles/second.role"],
+            apis=["first-api.googleapis.com", "second-api.googleapis.com"],
         )
 
         create_integration_with_permissions(
@@ -413,20 +524,14 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             configuration_scope,
-            product_requirements,
+            access_requirements,
         )
 
-        expected_commands = []
+        expected_commands = [
+            "services enable first-api.googleapis.com second-api.googleapis.com --project project123 --quiet"
+        ]
 
-        all_services = REQUIRED_APIS + additional_required_apis
-        services_str = " ".join(all_services)
-
-        expected_commands.append(
-            f"services enable {services_str} --project project123 --quiet"
-        )
-
-        all_roles = REQUIRED_ROLES + additional_required_roles
-        for role in all_roles:
+        for role in access_requirements.project_roles:
             expected_commands.append(
                 f"projects add-iam-policy-binding project123 --member serviceAccount:{self.service_account} --role {role} --condition None --quiet"
             )
@@ -481,6 +586,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             integration_configuration,
             configuration_scope,
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         mock_dd_request.assert_called_once_with(
@@ -526,6 +632,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
                 self.service_account,
                 self.integration_configuration,
                 configuration_scope,
+                BASE_ACCESS_REQUIREMENTS,
             )
 
         self.assertIn("failed to create service account", str(context.exception))
@@ -567,6 +674,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             ConfigurationScope(projects=[], folders=[folder]),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         services_str = " ".join(REQUIRED_APIS)
@@ -616,6 +724,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             ConfigurationScope(projects=[], folders=[folder]),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         step_reporter.report.assert_any_call(
@@ -655,6 +764,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             ConfigurationScope(projects=[], folders=[folder]),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         services_str = " ".join(REQUIRED_APIS)
@@ -709,6 +819,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
             self.service_account,
             self.integration_configuration,
             ConfigurationScope(projects=[], folders=[folder]),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         services_str = " ".join(REQUIRED_APIS)
@@ -756,6 +867,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
                 ],
                 folders=[],
             ),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         services_str = " ".join(REQUIRED_APIS)
@@ -803,6 +915,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
                     ],
                     folders=[],
                 ),
+                BASE_ACCESS_REQUIREMENTS,
             )
 
         self.assertEqual(
@@ -837,6 +950,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
                 ConfigurationScope(
                     projects=[_project("denied-project", "parent456")], folders=[]
                 ),
+                BASE_ACCESS_REQUIREMENTS,
             )
 
         self.assertIn("PERMISSION_DENIED", str(context.exception))
@@ -869,6 +983,7 @@ class TestCreateIntegrationWithPermissions(unittest.TestCase):
                 ],
                 folders=[],
             ),
+            BASE_ACCESS_REQUIREMENTS,
         )
 
         services_str = " ".join(REQUIRED_APIS)
@@ -964,6 +1079,49 @@ def _step_ctx(step_reporter):
     yield step_reporter
 
 
+@contextmanager
+def _recording_step_ctx(failed_steps, step, step_reporter):
+    """Like a workflow step: record the step as failed when its body raises."""
+    try:
+        yield step_reporter
+    except Exception:
+        failed_steps.append(step)
+        raise
+
+
+def _main_selections(is_org_folder_resource_collection_enabled=False, **extra):
+    return {
+        "service_account_id": "my-sa",
+        "default_project_id": "my-project",
+        "projects": [],
+        "folders": [],
+        "integration_configuration": {
+            "metric_namespace_configs": [],
+            "monitored_resource_configs": [],
+            "account_tags": [],
+            "resource_collection_enabled": True,
+            "automute": False,
+            "is_org_folder_resource_collection_enabled": is_org_folder_resource_collection_enabled,
+        },
+        **extra,
+    }
+
+
+class TestEnableRequiredApis(unittest.TestCase):
+    """Test the enable_required_apis function."""
+
+    @patch("gcp_integration_quickstart.integration_configuration.try_gcloud")
+    def test_keeps_the_project_without_apis_to_enable(self, mock_try_gcloud):
+        step_reporter = Mock()
+
+        self.assertTrue(
+            enable_required_apis(step_reporter, _project("project123", "parent"), [])
+        )
+
+        mock_try_gcloud.assert_not_called()
+        step_reporter.report.assert_not_called()
+
+
 class TestMainLogsForwardingConfiguration(unittest.TestCase):
     def setUp(self):
         self.env = {
@@ -972,6 +1130,51 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
             "DD_SITE": "datad0g.com",
             "WORKFLOW_ID": "11111111-1111-1111-1111-111111111111",
         }
+
+    def _run_main(self, user_selections, failed_steps=None):
+        """Run main() with its collaborators mocked, and return the mocks by name.
+
+        The names of the steps whose body raised are added to failed_steps.
+        """
+        failed_steps = [] if failed_steps is None else failed_steps
+        step_reporter = Mock()
+        workflow_reporter = Mock()
+        workflow_reporter.is_valid_workflow_id.return_value = True
+        workflow_reporter.is_scopes_step_already_completed.return_value = True
+        workflow_reporter.receive_user_selections.return_value = user_selections
+        workflow_reporter.report_step.side_effect = (
+            lambda step, *_a, **_k: _recording_step_ctx(
+                failed_steps, step, step_reporter
+            )
+        )
+
+        names = [
+            "signal.signal",
+            "create_logs_forwarding_integration",
+            "create_integration_with_permissions",
+            "assign_organization_permissions",
+            "assign_delegate_permissions",
+            "find_or_create_service_account",
+        ]
+        with ExitStack() as stack:
+            mocks = {
+                name: stack.enter_context(
+                    patch(f"gcp_integration_quickstart.main.{name}")
+                )
+                for name in names
+            }
+            stack.enter_context(
+                patch(
+                    "gcp_integration_quickstart.main.WorkflowReporter",
+                    return_value=workflow_reporter,
+                )
+            )
+            stack.enter_context(patch.dict(os.environ, self.env, clear=True))
+            mocks[
+                "find_or_create_service_account"
+            ].return_value = "sa@my-project.iam.gserviceaccount.com"
+            main()
+        return mocks
 
     @patch("gcp_integration_quickstart.main.signal.signal")
     @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
@@ -1127,6 +1330,11 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
                 "is_global_location_enabled": True,
                 "is_org_folder_resource_collection_enabled": True,
             },
+            "access_requirements": {
+                "project_roles": ["roles/project.role"],
+                "organization_roles": ["roles/org.role"],
+                "apis": ["project-api.googleapis.com"],
+            },
         }
 
         step_reporter = Mock()
@@ -1149,9 +1357,72 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
             step_reporter,
             "sa@my-project.iam.gserviceaccount.com",
             "my-project",
+            ["roles/org.role"],
         )
         mock_create_integration.assert_called_once()
+        self.assertEqual(
+            mock_create_integration.call_args[0][4],
+            AccessRequirements(
+                project_roles=["roles/project.role"],
+                organization_roles=["roles/org.role"],
+                apis=["project-api.googleapis.com"],
+            ),
+        )
         mock_create_logs_forwarding.assert_not_called()
+
+    def test_main_skips_organization_roles_when_org_folder_collection_is_disabled(
+        self,
+    ):
+        mocks = self._run_main(
+            _main_selections(
+                access_requirements={
+                    "project_roles": ["roles/project.role"],
+                    "organization_roles": ["roles/org.role"],
+                    "apis": ["project-api.googleapis.com"],
+                }
+            )
+        )
+
+        mocks["assign_organization_permissions"].assert_not_called()
+        self.assertEqual(
+            mocks["create_integration_with_permissions"].call_args[0][4],
+            AccessRequirements(
+                project_roles=["roles/project.role"],
+                organization_roles=["roles/org.role"],
+                apis=["project-api.googleapis.com"],
+            ),
+        )
+
+    def test_main_uses_the_base_and_product_requirements_without_access_requirements(
+        self,
+    ):
+        mocks = self._run_main(
+            _main_selections(
+                product_requirements={
+                    "required_roles": ["roles/product.role"],
+                    "required_apis": ["product-api.googleapis.com"],
+                }
+            )
+        )
+
+        self.assertEqual(
+            mocks["create_integration_with_permissions"].call_args[0][4],
+            AccessRequirements(
+                project_roles=REQUIRED_ROLES + ["roles/product.role"],
+                apis=REQUIRED_APIS + ["product-api.googleapis.com"],
+            ),
+        )
+
+    def test_main_reports_malformed_access_requirements_in_the_selections_step(self):
+        failed_steps = []
+
+        with self.assertRaises(TypeError):
+            self._run_main(
+                _main_selections(access_requirements={"project_roles": None}),
+                failed_steps,
+            )
+
+        self.assertEqual(failed_steps, [OnboardingStep.SELECTIONS])
 
     @patch("gcp_integration_quickstart.integration_configuration.create_dataflow_job")
     @patch(

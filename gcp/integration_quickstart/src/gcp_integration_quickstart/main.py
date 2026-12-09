@@ -6,7 +6,6 @@ import os
 import signal
 import sys
 from enum import Enum
-from typing import Optional
 
 from gcp_shared.models import (
     ConfigurationScope,
@@ -23,8 +22,9 @@ from .integration_configuration import (
     create_logs_forwarding_integration,
     create_integration_with_permissions,
     assign_organization_permissions,
+    resolve_access_requirements,
 )
-from .models import IntegrationConfiguration, ProductRequirements
+from .models import IntegrationConfiguration
 
 REQUIRED_ENVIRONMENT_VARS: set[str] = {
     "DD_API_KEY",
@@ -75,6 +75,7 @@ def main():
     with workflow_reporter.report_step(OnboardingStep.SELECTIONS):
         user_selections = workflow_reporter.receive_user_selections()
         default_project_id = user_selections["default_project_id"]
+        access_requirements = resolve_access_requirements(user_selections)
     with workflow_reporter.report_step(
         OnboardingStep.CREATE_SERVICE_ACCOUNT
     ) as step_reporter:
@@ -103,29 +104,24 @@ def main():
 
     integration_configuration = IntegrationConfiguration(**user_selections["integration_configuration"])
 
-    if integration_configuration.is_org_folder_resource_collection_enabled: 
+    if integration_configuration.is_org_folder_resource_collection_enabled:
         with workflow_reporter.report_step(OnboardingStep.CREATE_CUSTOM_ORG_ROLE) as step_reporter:
             assign_organization_permissions(
                 step_reporter,
                 service_account_email,
                 default_project_id,
+                access_requirements.organization_roles,
             )
 
     with workflow_reporter.report_step(
         OnboardingStep.CREATE_INTEGRATION_WITH_PERMISSIONS
     ) as step_reporter:
-        product_requirements: Optional[ProductRequirements] = (
-            ProductRequirements(**user_selections["product_requirements"])
-            if "product_requirements" in user_selections
-            else None
-        )
-
         create_integration_with_permissions(
             step_reporter,
             service_account_email,
             integration_configuration,
             configuration_scope,
-            product_requirements,
+            access_requirements,
         )
 
     if user_selections.get("logs_forwarding_configuration") is not None:

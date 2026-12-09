@@ -4,7 +4,7 @@
 
 import json
 from dataclasses import asdict
-from typing import Iterator, Optional
+from typing import Any, Iterable, Iterator, Sequence
 
 from gcp_shared.gcloud import GcloudCmd, gcloud, try_gcloud
 from gcp_shared.models import ConfigurationScope, Folder, Project
@@ -21,9 +21,11 @@ from gcp_shared.dataflow_configuration import (
 
 from gcp_shared.dataflow_models import DataflowConfiguration, ExclusionFilter
 from .models import (
+    AccessRequirements,
     IntegrationConfiguration,
     ProductRequirements,
     LogsForwardingConfiguration,
+    from_selection,
 )
 
 REQUIRED_APIS: list[str] = [
@@ -35,6 +37,7 @@ REQUIRED_APIS: list[str] = [
 
 # Reasons GCP returns when an API that needs billing (compute) is enabled on a
 # project without an open billing account, mapped to why the project is skipped.
+# The check only happens if the APIs to enable include such an API.
 BILLING_DISABLED_REASONS: dict[str, str] = {
     "UREQ_PROJECT_BILLING_NOT_FOUND": "it has no billing account",
     "UREQ_PROJECT_BILLING_NOT_OPEN": "its billing account is not open",
@@ -90,10 +93,47 @@ CUSTOM_ORG_ROLE_PERMISSIONS: list[str] = [
     "serviceusage.services.use",
 ]
 
+def _unique(values: Iterable[str]) -> list[str]:
+    """Return the values without duplicates, in first-seen order."""
+    return list(dict.fromkeys(values))
+
+
+def resolve_access_requirements(user_selections: dict[str, Any]) -> AccessRequirements:
+    """Return the roles to grant and the APIs to enable.
+
+    A newer setup UI sends the complete set in `access_requirements`. An older one sends
+    only `product_requirements`, which add to this script's base roles and APIs.
+    """
+    if "access_requirements" in user_selections:
+        access_requirements = from_selection(
+            AccessRequirements, user_selections["access_requirements"]
+        )
+        return AccessRequirements(
+            project_roles=_unique(access_requirements.project_roles),
+            organization_roles=_unique(access_requirements.organization_roles),
+            apis=_unique(access_requirements.apis),
+        )
+
+    # Remove this fallback, with REQUIRED_ROLES and REQUIRED_APIS, once every setup UI
+    # sends access_requirements.
+    product_requirements = (
+        from_selection(ProductRequirements, user_selections["product_requirements"])
+        if "product_requirements" in user_selections
+        else ProductRequirements(required_roles=[], required_apis=[])
+    )
+    return AccessRequirements(
+        project_roles=_unique(REQUIRED_ROLES + product_requirements.required_roles),
+        apis=_unique(REQUIRED_APIS + product_requirements.required_apis),
+    )
+
+
 def assign_organization_permissions(
-        step_reporter:StepStatusReporter, service_account_email: str, project_id:str
+        step_reporter:StepStatusReporter,
+        service_account_email: str,
+        project_id:str,
+        organization_roles: Sequence[str] = (),
 ) -> None:
-    """Assign a custom role for org folder resource collection"""
+    """Assign a custom role for org folder resource collection, then the given organization roles."""
 
     step_reporter.report(message=f"Assigning custom role for org folder resource collection for organization that houses project '{project_id}'")
 
@@ -164,7 +204,21 @@ def assign_organization_permissions(
         .param("--condition", "None")
         .flag("--quiet")
     )
-    
+
+    for role in organization_roles:
+        step_reporter.report(
+            message=f"Assigning role [{role}] to service account '{service_account_email}' on organization '{org_id}'"
+        )
+
+        gcloud(
+            GcloudCmd("organizations", "add-iam-policy-binding")
+            .arg(org_id)
+            .param("--member", f"serviceAccount:{service_account_email}")
+            .param("--role", role)
+            .param("--condition", "None")
+            .flag("--quiet")
+        )
+
 
 def assign_delegate_permissions(
     step_reporter: StepStatusReporter, service_account_email: str, project_id: str
@@ -245,29 +299,12 @@ def create_integration_with_permissions(
     service_account_email: str,
     integration_configuration: IntegrationConfiguration,
     configuration_scope: ConfigurationScope,
-    product_requirements: Optional[ProductRequirements] = None,
+    access_requirements: AccessRequirements,
 ):
     """Create the GCP integration in Datadog with the specified permissions."""
 
-    required_services = REQUIRED_APIS.copy()
-    if product_requirements:
-        required_services.extend(
-            [
-                api
-                for api in product_requirements.required_apis
-                if api not in REQUIRED_APIS
-            ]
-        )
-
-    required_roles = REQUIRED_ROLES.copy()
-    if product_requirements:
-        required_roles.extend(
-            [
-                role
-                for role in product_requirements.required_roles
-                if role not in REQUIRED_ROLES
-            ]
-        )
+    required_services = access_requirements.apis
+    required_roles = access_requirements.project_roles
 
     skipped_project_ids: list[str] = []
     failed_project_ids: list[str] = []
@@ -382,6 +419,11 @@ def enable_required_apis(
     Return False when the project has no open billing account, so the caller can skip it.
     Raise ApiEnablementError on any other failure.
     """
+    # `gcloud services enable` fails without a service. With nothing to enable, the
+    # billing check below cannot run either, so the project is kept.
+    if not required_services:
+        return True
+
     step_reporter.report(
         message=f"Enabling required APIs [{', '.join(required_services)}] for project '{project.name}'"
     )
