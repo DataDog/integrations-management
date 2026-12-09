@@ -2,8 +2,18 @@
 
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2025 Datadog, Inc.
 
-from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from dataclasses import dataclass, field, fields
+from typing import Any, TypedDict, TypeVar
+
+T = TypeVar("T")
+
+
+def from_selection(cls: type[T], data: dict[str, Any]) -> T:
+    """Build a dataclass from a user selections dict, ignoring the keys it does not define.
+
+    A newer setup UI can send fields that this script does not know yet."""
+    known_fields = {f.name for f in fields(cls)}
+    return cls(**{key: value for key, value in data.items() if key in known_fields})
 
 
 class ProjectFilterConfig(TypedDict):
@@ -35,6 +45,18 @@ class ProductRequirements:
 
     required_roles: list[str]
     required_apis: list[str]
+
+
+@dataclass
+class AccessRequirements:
+    """The complete set of roles to grant and APIs to enable for the service account."""
+
+    # Granted on each selected project and folder.
+    project_roles: list[str] = field(default_factory=list)
+    # Granted on the organization, only when org/folder resource collection is enabled.
+    organization_roles: list[str] = field(default_factory=list)
+    # Enabled on each monitored project.
+    apis: list[str] = field(default_factory=list)
 
 
 @dataclass
