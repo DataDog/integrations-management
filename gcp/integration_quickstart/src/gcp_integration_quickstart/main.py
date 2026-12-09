@@ -24,7 +24,7 @@ from .integration_configuration import (
     assign_organization_permissions,
     resolve_access_requirements,
 )
-from .models import IntegrationConfiguration, from_selection
+from .models import IntegrationConfiguration
 
 REQUIRED_ENVIRONMENT_VARS: set[str] = {
     "DD_API_KEY",
@@ -101,9 +101,7 @@ def main():
         ],
     )
 
-    integration_configuration = from_selection(
-        IntegrationConfiguration, user_selections["integration_configuration"]
-    )
+    integration_configuration = IntegrationConfiguration(**user_selections["integration_configuration"])
     access_requirements = resolve_access_requirements(user_selections)
 
     if integration_configuration.is_org_folder_resource_collection_enabled:

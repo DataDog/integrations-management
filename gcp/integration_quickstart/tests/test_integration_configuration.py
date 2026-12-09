@@ -1240,7 +1240,6 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
                 "region_filter_configs": [],
                 "is_global_location_enabled": True,
                 "is_org_folder_resource_collection_enabled": True,
-                "field_from_a_newer_setup_ui": True,
             },
             "access_requirements": {
                 "project_roles": ["roles/project.role"],
