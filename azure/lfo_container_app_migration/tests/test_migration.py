@@ -8,11 +8,12 @@ from unittest.mock import patch as mock_patch
 from az_shared.errors import ResourceNotFoundError
 from azure_logging_install.configuration import Configuration, ControlPlane, ControlPlaneType
 
-from azure_lfo_container_app_migration.migration import migrate_control_plane, run_migration
+from azure_lfo_container_app_migration.migration import _build_caj_config, migrate_control_plane, run_migration
 
 SUBSCRIPTION_ID = "test-sub"
 RESOURCE_GROUP = "test-rg"
 REGION = "eastus"
+RESOURCE_PROVIDER_CONFIGS = '{"logs_enabled_default":true,"providers":[{"logs_enabled":false,"namespace":"Microsoft.Web"}]}'
 
 
 def _control_plane(control_plane_id: str) -> ControlPlane:
@@ -68,6 +69,26 @@ class TestRunMigration(TestCase):
         self.migrate_mock.assert_called_once_with(self.control_planes[0], True)
 
 
+class TestBuildCajConfig(TestCase):
+    def test_copies_the_function_app_filters(self):
+        """Filters must survive the migration, or logs the customer filtered out would start being forwarded."""
+        function_app_config = Configuration(
+            control_plane=_control_plane("aaa111"),
+            monitored_subs="sub-1",
+            datadog_api_key="key",
+            resource_tag_filters="env:prod",
+            resource_provider_configs=RESOURCE_PROVIDER_CONFIGS,
+            pii_scrubber_rules="rule: redact",
+        )
+
+        caj_config = _build_caj_config(function_app_config)
+
+        self.assertEqual(caj_config.control_plane.type, ControlPlaneType.ContainerAppJobs)
+        self.assertEqual(caj_config.resource_tag_filters, "env:prod")
+        self.assertEqual(caj_config.resource_provider_configs, RESOURCE_PROVIDER_CONFIGS)
+        self.assertEqual(caj_config.pii_scrubber_rules, "rule: redact")
+
+
 class TestMigrateControlPlaneDryRun(TestCase):
     def setUp(self) -> None:
         self.control_plane = _control_plane("aaa111")
@@ -76,6 +97,7 @@ class TestMigrateControlPlaneDryRun(TestCase):
             monitored_subs="sub-1,sub-2",
             datadog_api_key="abcdefgh12345678wxyz",
             resource_tag_filters="env:prod",
+            resource_provider_configs=RESOURCE_PROVIDER_CONFIGS,
             pii_scrubber_rules="secret-rule",
         )
         self.get_config_mock = self.patch(
@@ -107,6 +129,7 @@ class TestMigrateControlPlaneDryRun(TestCase):
         self.assertIn("Monitored subscriptions (2): sub-1, sub-2", output)
         self.assertIn("Datadog API key: set (ending in wxyz)", output)
         self.assertIn("Resource tag filters: env:prod", output)
+        self.assertIn(f"Resource provider configs: {RESOURCE_PROVIDER_CONFIGS}", output)
         self.assertIn("Grant role assignments to Container App Job identities", output)
         self.assertIn("Delete old Function Apps", output)
         # Secrets must not be printed
