@@ -4,7 +4,7 @@
 
 import json
 from dataclasses import asdict
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 from gcp_shared.gcloud import GcloudCmd, gcloud, try_gcloud
 from gcp_shared.models import ConfigurationScope, Folder, Project
@@ -246,8 +246,12 @@ def create_integration_with_permissions(
     integration_configuration: IntegrationConfiguration,
     configuration_scope: ConfigurationScope,
     product_requirements: Optional[ProductRequirements] = None,
-):
-    """Create the GCP integration in Datadog with the specified permissions."""
+) -> list[str]:
+    """Create the GCP integration in Datadog with the specified permissions.
+
+    Return the IDs of the projects that were set up (APIs enabled), in the order they were processed.
+    Projects skipped for billing or failed API enablement are left out.
+    """
 
     required_services = REQUIRED_APIS.copy()
     if product_requirements:
@@ -271,6 +275,7 @@ def create_integration_with_permissions(
 
     skipped_project_ids: list[str] = []
     failed_project_ids: list[str] = []
+    configured_project_ids: list[str] = []
     configured_project_count = 0
 
     for folder in configuration_scope.folders:
@@ -278,7 +283,9 @@ def create_integration_with_permissions(
             # A skipped project still inherits the folder's role bindings below, so it is still discovered.
             # One failing project deep in a folder tree shouldn't stop the setup for the rest of it.
             try:
-                if not enable_required_apis(step_reporter, project, required_services):
+                if enable_required_apis(step_reporter, project, required_services):
+                    configured_project_ids.append(project.id)
+                else:
                     skipped_project_ids.append(project.id)
             except ApiEnablementError as e:
                 step_reporter.report(
@@ -306,6 +313,7 @@ def create_integration_with_permissions(
             continue
 
         configured_project_count += 1
+        configured_project_ids.append(project.id)
         for role in required_roles:
             step_reporter.report(
                 message=f"Assigning role [{role}] to service account '{service_account_email}' in project '{project.name}'"
@@ -363,6 +371,96 @@ def create_integration_with_permissions(
     step_reporter.report(
         metadata={"created_service_account_id": data.get("data", {}).get("id")}
     )
+
+    return list(dict.fromkeys(configured_project_ids))
+
+
+def project_config_attributes(
+    integration_configuration: IntegrationConfiguration,
+) -> dict[str, Any]:
+    """Map the integration configuration onto the per-project config attributes the Datadog API takes."""
+    return {
+        "automute": integration_configuration.automute,
+        "resource_collection_enabled": integration_configuration.resource_collection_enabled,
+        "is_global_location_enabled": integration_configuration.is_global_location_enabled,
+        "account_tags": integration_configuration.account_tags,
+        "region_filter_configs": integration_configuration.region_filter_configs,
+        "metric_namespace_configs": integration_configuration.metric_namespace_configs,
+        "monitored_resource_configs": integration_configuration.monitored_resource_configs,
+    }
+
+
+def create_project_configs(
+    step_reporter: StepStatusReporter,
+    integration_configuration: IntegrationConfiguration,
+    project_ids: list[str],
+) -> None:
+    """Create a Datadog project config for each project, using the integration configuration's settings.
+
+    A project that already has a config (409) is left as it is. A failure on one project does not stop the
+    others, since the integration already exists at this point; failures are reported once at the end.
+    """
+    attributes = project_config_attributes(integration_configuration)
+    created_project_ids: list[str] = []
+    existing_project_ids: list[str] = []
+    failed_project_ids: list[str] = []
+
+    for project_id in project_ids:
+        step_reporter.report(
+            message=f"Creating Datadog project config for project '{project_id}'"
+        )
+        try:
+            response, status = dd_request(
+                "POST",
+                "/api/v2/integration/gcp/projects",
+                {
+                    "data": {
+                        "type": "gcp_project_config",
+                        "attributes": {"project_id": project_id, **attributes},
+                    }
+                },
+            )
+        except RuntimeError as e:
+            step_reporter.report(
+                message=f"Failed to create project config for project '{project_id}': {e}"
+            )
+            failed_project_ids.append(project_id)
+            continue
+
+        if status == 409:
+            step_reporter.report(
+                message=f"Project '{project_id}' already has a Datadog project config, leaving it as is"
+            )
+            existing_project_ids.append(project_id)
+        elif status >= 400:
+            step_reporter.report(
+                message=f"Failed to create project config for project '{project_id}': {error_detail(response)}"
+            )
+            failed_project_ids.append(project_id)
+        else:
+            created_project_ids.append(project_id)
+
+    step_reporter.report(
+        message=(
+            f"Created {len(created_project_ids)} project config(s), "
+            f"{len(existing_project_ids)} already existed, {len(failed_project_ids)} failed"
+        ),
+        metadata={
+            "created_project_config_project_ids": created_project_ids,
+            "existing_project_config_project_ids": existing_project_ids,
+            "failed_project_config_project_ids": failed_project_ids,
+        },
+    )
+
+
+def error_detail(response: str) -> str:
+    """Pull the error details out of a Datadog API error response, falling back to the raw body."""
+    try:
+        errors = json.loads(response).get("errors", [])
+    except (ValueError, AttributeError):
+        return response
+    details = [e.get("detail", "") if isinstance(e, dict) else str(e) for e in errors]
+    return ", ".join(d for d in details if d) or response
 
 
 def descendant_projects(folder: Folder) -> Iterator[Project]:
