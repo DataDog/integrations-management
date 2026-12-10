@@ -88,13 +88,20 @@ class TestGetInventoryPolicy(DDTestCase):
 
 
 class TestInventoryPolicyLookupLogs(DDTestCase):
-    def test_hides_only_the_inventory_policy_lookup_errors(self):
+    def test_hides_the_no_policy_error_and_keeps_other_errors(self):
         with self.assertLogs("logging_installer", level="ERROR") as captured:
             log.error("Command failed: az storage account blob-inventory-policy show --account-name accounta")
             log.error("ERROR: (BlobInventoryPolicyNotFound) Blob inventory policy does not exist")
+            log.error("Command failed: az storage account blob-inventory-policy show --account-name accountb")
+            log.error("ERROR: (AuthorizationFailed) The client does not have authorization")
             log.error("Command failed: az storage account blob-service-properties update")
-        self.assertEqual(len(captured.records), 1)
-        self.assertIn("blob-service-properties update", captured.records[0].getMessage())
+        self.assertEqual(
+            [record.getMessage() for record in captured.records],
+            [
+                "ERROR: (AuthorizationFailed) The client does not have authorization",
+                "Command failed: az storage account blob-service-properties update",
+            ],
+        )
 
 
 class TestListStorageAccounts(DDTestCase):

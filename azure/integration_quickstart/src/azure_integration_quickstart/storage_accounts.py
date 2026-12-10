@@ -111,15 +111,20 @@ def _blob_service_cmd(subscription_id: str, name: str, resource_group: str, *sub
     )
 
 
-def _is_inventory_policy_lookup_log(record: logging.LogRecord) -> bool:
+INVENTORY_POLICY_NOT_FOUND_ERROR = "BlobInventoryPolicyNotFound"
+
+
+def _is_inventory_policy_lookup_noise(record: logging.LogRecord) -> bool:
     message = record.getMessage()
-    return "blob-inventory-policy show" in message or "BlobInventoryPolicyNotFound" in message
+    is_lookup_failure_header = message.startswith("Command failed:") and "blob-inventory-policy show" in message
+    return is_lookup_failure_header or INVENTORY_POLICY_NOT_FOUND_ERROR in message
 
 
 # Azure answers "no policy" with an error, which the CLI runner would print as
-# a failure for every such account. Errors still reach get_inventory_policy's
-# caller. A filter, not log.disabled: storage accounts are listed in threads.
-log.addFilter(lambda record: not _is_inventory_policy_lookup_log(record))
+# a failure for every such account; get_inventory_policy prints a plain line
+# instead. Other lookup errors keep Azure's text. A filter, not log.disabled:
+# storage accounts are listed in threads.
+log.addFilter(lambda record: not _is_inventory_policy_lookup_noise(record))
 
 
 def get_inventory_policy(subscription_id: str, name: str, resource_group: str) -> Optional[dict[str, Any]]:
@@ -131,12 +136,15 @@ def get_inventory_policy(subscription_id: str, name: str, resource_group: str) -
             )
         )
     except ResourceNotFoundError:
+        print(f"No blob inventory policy on {name} yet.")
         return None
     except RuntimeError as e:
         # Anything other than "no policy" must stop setup: treating it as no
         # policy would overwrite the customer's inventory rules.
-        if "BlobInventoryPolicyNotFound" in str(e):
+        if INVENTORY_POLICY_NOT_FOUND_ERROR in str(e):
+            print(f"No blob inventory policy on {name} yet.")
             return None
+        print(f"Couldn't read the blob inventory policy of {name}.")
         raise
     return result.get("policy") if result else None
 
