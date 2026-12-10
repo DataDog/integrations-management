@@ -14,6 +14,7 @@ from az_shared.script_status import Status
 from azure_integration_quickstart.storage_accounts import EventHub, StorageAccount
 from azure_integration_quickstart.storage_monitoring_quickstart import (
     get_access_log_event_hubs_by_region,
+    get_failure_message,
     get_selected_storage_accounts,
     set_up_storage_accounts,
     was_workflow_disconnected,
@@ -124,3 +125,18 @@ class TestWasWorkflowDisconnected(TestCase):
         not_found = HTTPError("url", 404, "Not Found", Message(), None)
         with patch(f"{MODULE}.dd_request", side_effect=not_found):
             self.assertFalse(was_workflow_disconnected("workflow-id"))
+
+
+class TestGetFailureMessage(TestCase):
+    def test_keeps_only_the_azure_error_code_and_message(self):
+        error = RuntimeError(
+            "Command failed: az storage account blob-service-properties update\nstdout: \n"
+            "stderr: ERROR: (ScopeLocked) The scope is locked. Please remove the lock and try again.\n"
+            "Code: ScopeLocked\naz version: {}"
+        )
+        self.assertEqual(
+            get_failure_message(error), "ScopeLocked: The scope is locked. Please remove the lock and try again."
+        )
+
+    def test_falls_back_to_the_whole_error(self):
+        self.assertEqual(get_failure_message(RuntimeError("Something else")), "Something else")

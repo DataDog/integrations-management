@@ -11,6 +11,7 @@ accounts that were really set up.
 
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Optional
@@ -41,6 +42,8 @@ from azure_integration_quickstart.user_selections import (
 from azure_integration_quickstart.util import dd_request
 
 SETUP_STEP_ID = "setup"
+# How the Azure CLI states an error in its stderr, e.g. "ERROR: (ScopeLocked) The scope ... is locked."
+AZURE_CLI_ERROR = re.compile(r"ERROR: \((?P<code>\w+)\) (?P<message>[^\n]+)")
 STORAGE_MONITORING_ENVIRONMENT_VARS = ("AZURE_SUBSCRIPTION_ID", "DATADOG_APP_REGISTRATION_CLIENT_ID")
 
 
@@ -94,6 +97,15 @@ def get_access_log_event_hubs_by_region(
     return event_hubs_by_region
 
 
+def get_failure_message(error: Exception) -> str:
+    """A short reason to show next to the storage account; the shell already has the full error."""
+    if isinstance(error, UserActionRequiredError):
+        return error.user_action_message
+    if azure_cli_error := AZURE_CLI_ERROR.search(str(error)):
+        return f"{azure_cli_error['code']}: {azure_cli_error['message']}"
+    return str(error)
+
+
 def set_up_storage_accounts(
     status: StatusReporter,
     subscription_id: str,
@@ -113,7 +125,7 @@ def set_up_storage_accounts(
         except Exception as e:
             # One storage account failing must not stop the others; Datadog
             # shows each failure next to its storage account.
-            message = e.user_action_message if isinstance(e, UserActionRequiredError) else str(e)
+            message = get_failure_message(e)
             print(f"  Failed: {message}")
             status.report(step_id, Status.FAILED, message)
             failed_names.append(storage_account.name)
