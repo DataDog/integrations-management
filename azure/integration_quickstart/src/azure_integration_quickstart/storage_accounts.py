@@ -121,9 +121,9 @@ def _is_inventory_policy_lookup_noise(record: logging.LogRecord) -> bool:
 
 
 # Azure answers "no policy" with an error, which the CLI runner would print as
-# a failure for every such account; get_inventory_policy prints a plain line
-# instead. Other lookup errors keep Azure's text. A filter, not log.disabled:
-# storage accounts are listed in threads.
+# a failure for every such account; the quickstart prints a plain line instead.
+# Other lookup errors keep Azure's text. A filter, not log.disabled: storage
+# accounts are listed in threads.
 log.addFilter(lambda record: not _is_inventory_policy_lookup_noise(record))
 
 
@@ -136,16 +136,13 @@ def get_inventory_policy(subscription_id: str, name: str, resource_group: str) -
             )
         )
     except ResourceNotFoundError:
-        print(f"No blob inventory policy on {name} yet.")
         return None
     except RuntimeError as e:
         # Anything other than "no policy" must stop setup: treating it as no
         # policy would overwrite the customer's inventory rules.
         if INVENTORY_POLICY_NOT_FOUND_ERROR in str(e):
-            print(f"No blob inventory policy on {name} yet.")
             return None
-        print(f"Couldn't read the blob inventory policy of {name}.")
-        raise
+        raise RuntimeError(f"Couldn't read the blob inventory policy of {name}: {e}") from e
     return result.get("policy") if result else None
 
 

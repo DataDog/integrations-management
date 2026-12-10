@@ -9,10 +9,12 @@ Datadog, then reports a result for each, so Datadog only registers storage
 accounts that were really set up.
 """
 
+import json
 import os
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Optional
+from urllib.error import HTTPError
 
 from az_shared.auth import set_subscription
 from az_shared.errors import AccessError, UserActionRequiredError
@@ -36,6 +38,7 @@ from azure_integration_quickstart.user_selections import (
     StorageMonitoringUserSelections,
     receive_storage_monitoring_selections,
 )
+from azure_integration_quickstart.util import dd_request
 
 SETUP_STEP_ID = "setup"
 STORAGE_MONITORING_ENVIRONMENT_VARS = ("AZURE_SUBSCRIPTION_ID", "DATADOG_APP_REGISTRATION_CLIENT_ID")
@@ -43,6 +46,20 @@ STORAGE_MONITORING_ENVIRONMENT_VARS = ("AZURE_SUBSCRIPTION_ID", "DATADOG_APP_REG
 
 def get_storage_account_step_id(storage_account_name: str) -> str:
     return f"storage_account:{storage_account_name}"
+
+
+def was_workflow_disconnected(workflow_id: str) -> bool:
+    """Once its script disconnects, the Datadog UI drops the workflow and shows a new command."""
+    try:
+        response, _ = dd_request(
+            "GET", f"/api/unstable/integration/azure/workflow/{STORAGE_MONITORING_WORKFLOW_TYPE}/{workflow_id}"
+        )
+    except HTTPError as e:
+        if e.code == 404:
+            return False
+        raise
+    statuses = json.loads(response)["data"]["attributes"]["statuses"]
+    return any(status["step"] == "connection" and status["status"] == Status.CANCELLED.value for status in statuses)
 
 
 def get_selected_storage_accounts(
@@ -115,7 +132,7 @@ def main():
     workflow_id = os.environ["WORKFLOW_ID"]
     subscription_id = os.environ["AZURE_SUBSCRIPTION_ID"]
     status = StatusReporter(STORAGE_MONITORING_WORKFLOW_TYPE, workflow_id)
-    if not status.is_valid_workflow_id(SETUP_STEP_ID):
+    if not status.is_valid_workflow_id(SETUP_STEP_ID) or was_workflow_disconnected(workflow_id):
         print("This command was already used. Reload the Datadog onboarding page and run the new command.")
         sys.exit(1)
 
@@ -131,17 +148,25 @@ def main():
         storage_accounts, unsupported_names = list_storage_accounts(subscription_id)
         try:
             event_hubs = list_event_hubs(subscription_id)
+            can_list_event_hubs = True
         except AccessError:
             # Access logs are optional: without access to Event Hubs, the UI offers none.
-            print("\nCouldn't list Event Hubs, so access logs can't be turned on from this session.")
             event_hubs = []
+            can_list_event_hubs = False
         # Both lists go in this step's metadata, so the UI gets them together.
         step_metadata["storage_accounts"] = [
             storage_account.to_datadog_payload() for storage_account in storage_accounts
         ]
         step_metadata["event_hubs"] = [event_hub.to_datadog_payload() for event_hub in event_hubs]
+    # Printed after the step: the step's spinner shares the line while it runs.
     if unsupported_names:
         print(f"Skipped storage accounts that don't support Blob Inventory: {', '.join(unsupported_names)}")
+    if names_without_policy := [
+        account.name for account in storage_accounts if not account.has_existing_inventory_policy
+    ]:
+        print(f"No blob inventory policy yet (setup creates one): {', '.join(names_without_policy)}")
+    if not can_list_event_hubs:
+        print("Couldn't list Event Hubs, so access logs can't be turned on from this session.")
 
     with status.report_step("selections", "Waiting for user selections in the Datadog UI"):
         selections = receive_storage_monitoring_selections(workflow_id)

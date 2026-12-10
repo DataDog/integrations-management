@@ -2,9 +2,12 @@
 
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2025 Datadog, Inc.
 
+import json
 from dataclasses import replace
+from email.message import Message
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from az_shared.errors import AccessError
 from az_shared.script_status import Status
@@ -13,8 +16,11 @@ from azure_integration_quickstart.storage_monitoring_quickstart import (
     get_access_log_event_hubs_by_region,
     get_selected_storage_accounts,
     set_up_storage_accounts,
+    was_workflow_disconnected,
 )
 from azure_integration_quickstart.user_selections import StorageMonitoringUserSelections
+
+MODULE = "azure_integration_quickstart.storage_monitoring_quickstart"
 
 ACCOUNT_A = StorageAccount(
     name="accounta",
@@ -97,3 +103,24 @@ class TestGetAccessLogEventHubsByRegion(TestCase):
             get_access_log_event_hubs_by_region(
                 self.selections({"eastus": ("ns", "hub")}), [ACCOUNT_A, west_us_account], [EAST_US_EVENT_HUB]
             )
+
+
+class TestWasWorkflowDisconnected(TestCase):
+    def workflow_response(self, *statuses):
+        return json.dumps({"data": {"attributes": {"statuses": list(statuses)}}}), 200
+
+    def test_true_once_the_script_reported_a_disconnect(self):
+        response = self.workflow_response(
+            {"step": "login", "status": "finished"}, {"step": "connection", "status": "cancelled"}
+        )
+        with patch(f"{MODULE}.dd_request", return_value=response):
+            self.assertTrue(was_workflow_disconnected("workflow-id"))
+
+    def test_false_for_a_running_or_new_workflow(self):
+        with patch(
+            f"{MODULE}.dd_request", return_value=self.workflow_response({"step": "login", "status": "finished"})
+        ):
+            self.assertFalse(was_workflow_disconnected("workflow-id"))
+        not_found = HTTPError("url", 404, "Not Found", Message(), None)
+        with patch(f"{MODULE}.dd_request", side_effect=not_found):
+            self.assertFalse(was_workflow_disconnected("workflow-id"))

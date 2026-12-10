@@ -83,7 +83,7 @@ class TestGetInventoryPolicy(DDTestCase):
     def test_other_errors_stop_setup_rather_than_overwrite_the_policy(self):
         for error in (RuntimeError("Command failed"), RuntimeError("(SubscriptionNotFound)")):
             with patch(f"{MODULE}.execute_json", side_effect=error):
-                with self.assertRaises(RuntimeError):
+                with self.assertRaisesRegex(RuntimeError, "blob inventory policy of accounta"):
                     get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg")
 
 
