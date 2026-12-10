@@ -22,6 +22,7 @@ from .integration_configuration import (
     assign_delegate_permissions,
     create_logs_forwarding_integration,
     create_integration_with_permissions,
+    create_project_configs,
     assign_organization_permissions,
 )
 from .models import IntegrationConfiguration, ProductRequirements
@@ -43,6 +44,7 @@ class OnboardingStep(str, Enum):
     ASSIGN_DELEGATE_PERMISSIONS = "assign_delegate_permissions"
     CREATE_CUSTOM_ORG_ROLE = "create_custom_organization_role"
     CREATE_INTEGRATION_WITH_PERMISSIONS = "create_integration_with_permissions"
+    CREATE_PROJECT_CONFIGS = "create_project_configs"
     CREATE_LOGS_FORWARDING_INTEGRATION = "create_logs_forwarding_integration"
 
 
@@ -120,13 +122,25 @@ def main():
             else None
         )
 
-        create_integration_with_permissions(
+        configured_project_ids = create_integration_with_permissions(
             step_reporter,
             service_account_email,
             integration_configuration,
             configuration_scope,
             product_requirements,
         )
+
+    # Runs right after the account is created: the integration must exist first, and creating the
+    # configs before autodiscovery clones the account settings into them keeps these ones.
+    if configured_project_ids:
+        with workflow_reporter.report_step(
+            OnboardingStep.CREATE_PROJECT_CONFIGS
+        ) as step_reporter:
+            create_project_configs(
+                step_reporter,
+                integration_configuration,
+                configured_project_ids,
+            )
 
     if user_selections.get("logs_forwarding_configuration") is not None:
         with workflow_reporter.report_step(

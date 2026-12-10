@@ -17,6 +17,8 @@ from gcp_integration_quickstart.integration_configuration import (
     assign_organization_permissions,
     create_integration_with_permissions,
     create_logs_forwarding_integration,
+    create_project_configs,
+    project_config_attributes,
 )
 
 from gcp_integration_quickstart.models import (
@@ -973,6 +975,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
             "WORKFLOW_ID": "11111111-1111-1111-1111-111111111111",
         }
 
+    @patch("gcp_integration_quickstart.main.create_project_configs")
     @patch("gcp_integration_quickstart.main.signal.signal")
     @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
     @patch("gcp_integration_quickstart.main.create_integration_with_permissions")
@@ -989,6 +992,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         mock_create_integration,
         mock_create_logs_forwarding,
         _mock_signal,
+        _mock_create_project_configs,
     ):
         user_selections = {
             "service_account_id": "my-sa",
@@ -1042,6 +1046,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         mock_create_logs_forwarding.assert_called_once()
         mock_assign_organization_permissions.assert_not_called()
 
+    @patch("gcp_integration_quickstart.main.create_project_configs")
     @patch("gcp_integration_quickstart.main.signal.signal")
     @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
     @patch("gcp_integration_quickstart.main.create_integration_with_permissions")
@@ -1058,6 +1063,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         mock_create_integration,
         mock_create_logs_forwarding,
         _mock_signal,
+        _mock_create_project_configs,
     ):
         user_selections = {
             "service_account_id": "my-sa",
@@ -1095,6 +1101,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         mock_create_logs_forwarding.assert_not_called()
         mock_assign_organization_permissions.assert_not_called()
 
+    @patch("gcp_integration_quickstart.main.create_project_configs")
     @patch("gcp_integration_quickstart.main.signal.signal")
     @patch("gcp_integration_quickstart.main.create_logs_forwarding_integration")
     @patch("gcp_integration_quickstart.main.create_integration_with_permissions")
@@ -1111,6 +1118,7 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         mock_create_integration,
         mock_create_logs_forwarding,
         _mock_signal,
+        _mock_create_project_configs,
     ):
         user_selections = {
             "service_account_id": "my-sa",
@@ -1239,3 +1247,242 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCreateIntegrationWithPermissionsConfiguredProjects(unittest.TestCase):
+    """create_integration_with_permissions returns the projects it set up."""
+
+    def setUp(self):
+        self.integration_configuration = IntegrationConfiguration(
+            metric_namespace_configs=[],
+            monitored_resource_configs=[],
+            account_tags=[],
+            resource_collection_enabled=True,
+            automute=False,
+        )
+
+    @patch("gcp_integration_quickstart.integration_configuration.try_gcloud")
+    @patch("gcp_integration_quickstart.integration_configuration.gcloud")
+    @patch("gcp_integration_quickstart.integration_configuration.dd_request")
+    def test_returns_selected_and_folder_projects_without_skipped_or_failed(
+        self, mock_dd_request, mock_gcloud, mock_try_gcloud
+    ):
+        mock_dd_request.return_value = ('{"data": {"id": "sa-id"}}', 201)
+        _record_commands(
+            mock_gcloud,
+            mock_try_gcloud,
+            failing_projects={
+                "folder-unbilled": BILLING_NOT_FOUND_STDERR,
+                "folder-denied": PERMISSION_DENIED_STDERR,
+                "selected-unbilled": BILLING_NOT_OPEN_STDERR,
+            },
+        )
+        folder = Folder(
+            parent_id="org",
+            id="folder1",
+            name="Folder",
+            child_scopes=[
+                _project("folder-ok", "folder1"),
+                _project("folder-unbilled", "folder1"),
+                Folder(
+                    parent_id="folder1",
+                    id="subfolder",
+                    name="Subfolder",
+                    child_scopes=[
+                        _project("nested-ok", "subfolder"),
+                        _project("folder-denied", "subfolder"),
+                    ],
+                ),
+            ],
+        )
+
+        result = create_integration_with_permissions(
+            Mock(),
+            "sa@test-project.iam.gserviceaccount.com",
+            self.integration_configuration,
+            ConfigurationScope(
+                projects=[
+                    _project("selected-ok", "org"),
+                    _project("selected-unbilled", "org"),
+                ],
+                folders=[folder],
+            ),
+        )
+
+        self.assertEqual(result, ["folder-ok", "nested-ok", "selected-ok"])
+
+
+class TestCreateProjectConfigs(unittest.TestCase):
+    """Test the create_project_configs function."""
+
+    def setUp(self):
+        self.integration_configuration = IntegrationConfiguration(
+            metric_namespace_configs=[{"id": "prometheus", "disabled": True}],
+            monitored_resource_configs=[{"type": "gce_instance", "filters": ["env:prod"]}],
+            account_tags=["tag1"],
+            resource_collection_enabled=False,
+            automute=True,
+            region_filter_configs=["us-central1"],
+            is_global_location_enabled=False,
+            is_org_folder_resource_collection_enabled=True,
+            project_filter_configs=[{"type": "include", "filters": ["p1"]}],
+        )
+        self.expected_attributes = {
+            "automute": True,
+            "resource_collection_enabled": False,
+            "is_global_location_enabled": False,
+            "account_tags": ["tag1"],
+            "region_filter_configs": ["us-central1"],
+            "metric_namespace_configs": [{"id": "prometheus", "disabled": True}],
+            "monitored_resource_configs": [
+                {"type": "gce_instance", "filters": ["env:prod"]}
+            ],
+        }
+
+    def test_project_config_attributes_leaves_out_account_level_settings(self):
+        self.assertEqual(
+            project_config_attributes(self.integration_configuration),
+            self.expected_attributes,
+        )
+
+    @patch("gcp_integration_quickstart.integration_configuration.dd_request")
+    def test_posts_one_config_per_project(self, mock_dd_request):
+        mock_dd_request.return_value = ('{"data": {"id": "uuid"}}', 201)
+        step_reporter = Mock()
+
+        create_project_configs(
+            step_reporter, self.integration_configuration, ["p1", "p2"]
+        )
+
+        self.assertEqual(
+            mock_dd_request.call_args_list,
+            [
+                unittest.mock.call(
+                    "POST",
+                    "/api/v2/integration/gcp/projects",
+                    {
+                        "data": {
+                            "type": "gcp_project_config",
+                            "attributes": {
+                                "project_id": project_id,
+                                **self.expected_attributes,
+                            },
+                        }
+                    },
+                )
+                for project_id in ["p1", "p2"]
+            ],
+        )
+        step_reporter.report.assert_any_call(
+            message="Created 2 project config(s), 0 already existed, 0 failed",
+            metadata={
+                "created_project_config_project_ids": ["p1", "p2"],
+                "existing_project_config_project_ids": [],
+                "failed_project_config_project_ids": [],
+            },
+        )
+
+    @patch("gcp_integration_quickstart.integration_configuration.dd_request")
+    def test_keeps_going_past_existing_and_failed_projects(self, mock_dd_request):
+        mock_dd_request.side_effect = [
+            ('{"data": {"id": "uuid"}}', 201),
+            ('{"errors": [{"detail": "Project already configured"}]}', 409),
+            ('{"errors": [{"detail": "API input validation failed: bad"}]}', 400),
+            RuntimeError("HTTP error 503: unavailable"),
+            ('{"data": {"id": "uuid"}}', 201),
+        ]
+        step_reporter = Mock()
+
+        create_project_configs(
+            step_reporter,
+            self.integration_configuration,
+            ["created", "existing", "invalid", "unavailable", "created-too"],
+        )
+
+        self.assertEqual(mock_dd_request.call_count, 5)
+        step_reporter.report.assert_any_call(
+            message="Failed to create project config for project 'invalid': API input validation failed: bad"
+        )
+        step_reporter.report.assert_any_call(
+            message="Created 2 project config(s), 1 already existed, 2 failed",
+            metadata={
+                "created_project_config_project_ids": ["created", "created-too"],
+                "existing_project_config_project_ids": ["existing"],
+                "failed_project_config_project_ids": ["invalid", "unavailable"],
+            },
+        )
+
+
+class TestMainCreateProjectConfigs(unittest.TestCase):
+    def setUp(self):
+        self.env = {
+            "DD_API_KEY": "x",
+            "DD_APP_KEY": "y",
+            "DD_SITE": "datad0g.com",
+            "WORKFLOW_ID": "11111111-1111-1111-1111-111111111111",
+        }
+        self.user_selections = {
+            "service_account_id": "my-sa",
+            "default_project_id": "my-project",
+            "projects": [],
+            "folders": [],
+            "integration_configuration": {
+                "metric_namespace_configs": [],
+                "monitored_resource_configs": [],
+                "account_tags": [],
+                "resource_collection_enabled": True,
+                "automute": False,
+            },
+        }
+
+    def _run_main(self, configured_project_ids):
+        step_reporter = Mock()
+        workflow_reporter = Mock()
+        workflow_reporter.is_valid_workflow_id.return_value = True
+        workflow_reporter.is_scopes_step_already_completed.return_value = True
+        workflow_reporter.receive_user_selections.return_value = self.user_selections
+        workflow_reporter.report_step.side_effect = lambda *_a, **_k: _step_ctx(
+            step_reporter
+        )
+
+        with patch(
+            "gcp_integration_quickstart.main.WorkflowReporter",
+            return_value=workflow_reporter,
+        ), patch(
+            "gcp_integration_quickstart.main.find_or_create_service_account",
+            return_value="sa@my-project.iam.gserviceaccount.com",
+        ), patch(
+            "gcp_integration_quickstart.main.assign_delegate_permissions"
+        ), patch(
+            "gcp_integration_quickstart.main.create_integration_with_permissions",
+            return_value=configured_project_ids,
+        ), patch(
+            "gcp_integration_quickstart.main.create_project_configs"
+        ) as mock_create_project_configs, patch(
+            "gcp_integration_quickstart.main.signal.signal"
+        ), patch.dict(os.environ, self.env, clear=True):
+            main()
+
+        steps = [c.args[0] for c in workflow_reporter.report_step.call_args_list]
+        return step_reporter, steps, mock_create_project_configs
+
+    def test_creates_project_configs_after_the_integration(self):
+        step_reporter, steps, mock_create_project_configs = self._run_main(
+            ["p1", "p2"]
+        )
+
+        mock_create_project_configs.assert_called_once_with(
+            step_reporter,
+            IntegrationConfiguration(**self.user_selections["integration_configuration"]),
+            ["p1", "p2"],
+        )
+        self.assertEqual(
+            steps[-2:],
+            ["create_integration_with_permissions", "create_project_configs"],
+        )
+
+    def test_skips_project_configs_step_without_projects(self):
+        _, steps, mock_create_project_configs = self._run_main([])
+
+        mock_create_project_configs.assert_not_called()
+        self.assertNotIn("create_project_configs", steps)
