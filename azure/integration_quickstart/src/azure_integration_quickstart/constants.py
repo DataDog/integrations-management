@@ -6,3 +6,4 @@
 
 APP_REGISTRATION_WORKFLOW_TYPE = "azure-app-registration-setup"
 LOG_FORWARDING_WORKFLOW_TYPE = "azure-log-forwarding-setup"
+STORAGE_MONITORING_WORKFLOW_TYPE = "azure-storage-monitoring-setup"
