@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 from az_shared.errors import ResourceNotFoundError
 from integration_quickstart.tests.dd_test_case import DDTestCase
 
+from az_shared.logs import log
 from azure_integration_quickstart.storage_accounts import (
     INVENTORY_RULE_NAME,
     EventHub,
@@ -80,9 +81,20 @@ class TestGetInventoryPolicy(DDTestCase):
                 self.assertIsNone(get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg"))
 
     def test_other_errors_stop_setup_rather_than_overwrite_the_policy(self):
-        with patch(f"{MODULE}.execute_json", side_effect=RuntimeError("Command failed")):
-            with self.assertRaises(RuntimeError):
-                get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg")
+        for error in (RuntimeError("Command failed"), RuntimeError("(SubscriptionNotFound)")):
+            with patch(f"{MODULE}.execute_json", side_effect=error):
+                with self.assertRaises(RuntimeError):
+                    get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg")
+
+
+class TestInventoryPolicyLookupLogs(DDTestCase):
+    def test_hides_only_the_inventory_policy_lookup_errors(self):
+        with self.assertLogs("logging_installer", level="ERROR") as captured:
+            log.error("Command failed: az storage account blob-inventory-policy show --account-name accounta")
+            log.error("ERROR: (BlobInventoryPolicyNotFound) Blob inventory policy does not exist")
+            log.error("Command failed: az storage account blob-service-properties update")
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn("blob-service-properties update", captured.records[0].getMessage())
 
 
 class TestListStorageAccounts(DDTestCase):
@@ -187,8 +199,12 @@ class TestListEventHubs(DDTestCase):
                     {"name": "listen-only-ns", "resourceGroup": "rg", "location": "West US"},
                 ]
             if "authorization-rule list" in command:
-                rights = ["Listen", "Send"] if "datadog-ns" in command else ["Listen"]
-                return [{"id": "rule-id", "rights": rights}]
+                if "datadog-ns" not in command:
+                    return [{"id": "listen-rule-id", "rights": ["Listen"]}]
+                return [
+                    {"id": "root-rule-id", "rights": ["Listen", "Manage", "Send"]},
+                    {"id": "send-rule-id", "rights": ["Send"]},
+                ]
             if "eventhub list" in command:
                 return [{"name": "datadog-eventhub"}]
             raise AssertionError(command)
@@ -196,7 +212,14 @@ class TestListEventHubs(DDTestCase):
         self.patch(f"{MODULE}.execute_json", side_effect=fake_execute_json)
         self.assertEqual(
             list_event_hubs(SUBSCRIPTION_ID),
-            [EventHub(name="datadog-eventhub", namespace="datadog-ns", region="eastus", authorization_rule_id="rule-id")],
+            [
+                EventHub(
+                    name="datadog-eventhub",
+                    namespace="datadog-ns",
+                    region="eastus",
+                    authorization_rule_id="send-rule-id",
+                )
+            ],
         )
 
 
