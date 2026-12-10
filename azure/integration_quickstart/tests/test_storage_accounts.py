@@ -5,7 +5,7 @@
 import json
 from unittest.mock import MagicMock, patch
 
-from az_shared.errors import ResourceNotFoundError
+from az_shared.errors import ResourceNotFoundError, UserActionRequiredError
 from integration_quickstart.tests.dd_test_case import DDTestCase
 
 from az_shared.logs import log
@@ -15,6 +15,7 @@ from azure_integration_quickstart.storage_accounts import (
     StorageAccount,
     build_inventory_rule,
     ensure_insights_provider_registered,
+    get_app_registration_principal_id,
     get_inventory_policy,
     list_event_hubs,
     list_storage_accounts,
@@ -68,6 +69,26 @@ class TestBuildInventoryRule(DDTestCase):
             schema_fields = build_inventory_rule(is_hns_enabled)["definition"]["schemaFields"]
             for required_field in ("Name", "AccessTier", "Last-Modified", "Content-Length", "ServerEncrypted"):
                 self.assertIn(required_field, schema_fields)
+
+
+class TestGetAppRegistrationPrincipalId(DDTestCase):
+    def test_returns_the_service_principal_object_id(self):
+        self.patch(f"{MODULE}.execute", return_value="principal-id\n")
+        self.assertEqual(get_app_registration_principal_id("client-id"), "principal-id")
+
+    def test_a_missing_app_registration_asks_the_user_to_act(self):
+        not_found = RuntimeError("stderr: ERROR: Resource 'client-id' does not exist or one of its queried ...")
+        for side_effect in (not_found, None):
+            self.patch(f"{MODULE}.execute", side_effect=side_effect, return_value="")
+            with self.assertRaises(UserActionRequiredError) as raised:
+                get_app_registration_principal_id("client-id")
+            self.assertIn("App Registration client-id", raised.exception.user_action_message)
+
+    def test_other_errors_stay_unexpected(self):
+        self.patch(f"{MODULE}.execute", side_effect=RuntimeError("Command failed: network unreachable"))
+        with self.assertRaises(RuntimeError) as raised:
+            get_app_registration_principal_id("client-id")
+        self.assertNotIsInstance(raised.exception, UserActionRequiredError)
 
 
 class TestGetInventoryPolicy(DDTestCase):

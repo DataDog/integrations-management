@@ -165,7 +165,6 @@ def main():
             # Access logs are optional: without access to Event Hubs, the UI offers none.
             event_hubs = []
             can_list_event_hubs = False
-        # Both lists go in this step's metadata, so the UI gets them together.
         step_metadata["storage_accounts"] = [
             storage_account.to_datadog_payload() for storage_account in storage_accounts
         ]

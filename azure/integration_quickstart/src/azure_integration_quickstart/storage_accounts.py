@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from az_shared.errors import ResourceNotFoundError
+from az_shared.errors import ResourceNotFoundError, UserActionRequiredError
 from az_shared.execute_cmd import execute, execute_json
 from az_shared.logs import log
 from common.shell import Cmd
@@ -18,7 +18,6 @@ from common.shell import Cmd
 INVENTORY_CONTAINER_NAME = "datadog-storage-monitoring"
 INVENTORY_RULE_NAME = INVENTORY_CONTAINER_NAME
 BLOB_DATA_READER_ROLE = "Storage Blob Data Reader"
-# Blob Inventory only runs on these storage account kinds.
 INVENTORY_SUPPORTED_ACCOUNT_KINDS = {"storagev2", "blockblobstorage", "blobstorage"}
 
 # Datadog's inventory reader requires Name, AccessTier, Last-Modified,
@@ -34,7 +33,6 @@ HNS_INVENTORY_SCHEMA_FIELDS = [
     "ServerEncrypted",
     "BlobType",
 ]
-# Accounts without a hierarchical namespace also report versions and snapshots.
 FLAT_NAMESPACE_INVENTORY_SCHEMA_FIELDS = [*HNS_INVENTORY_SCHEMA_FIELDS, "VersionId", "IsCurrentVersion", "Snapshot"]
 
 # Same name and categories as the Terraform module's access log diagnostic setting.
@@ -91,14 +89,23 @@ class StorageAccount:
 
 def get_app_registration_principal_id(app_registration_client_id: str) -> str:
     """The object ID of the Datadog App Registration's service principal, which gets read access."""
-    principal_id = execute(
-        Cmd(["az", "ad", "sp", "show"])
-        .param("--id", app_registration_client_id)
-        .param("--query", "id")
-        .param("--output", "tsv")
-    ).strip()
+    not_found_message = (
+        f"The Datadog App Registration {app_registration_client_id} wasn't found in your Azure tenant. "
+        "Check the tenant you're signed in to, then run a new command from the onboarding page."
+    )
+    try:
+        principal_id = execute(
+            Cmd(["az", "ad", "sp", "show"])
+            .param("--id", app_registration_client_id)
+            .param("--query", "id")
+            .param("--output", "tsv")
+        ).strip()
+    except RuntimeError as e:
+        if "does not exist" not in str(e):
+            raise
+        raise UserActionRequiredError(str(e), not_found_message) from e
     if not principal_id:
-        raise RuntimeError(f"No service principal found for App Registration {app_registration_client_id}")
+        raise UserActionRequiredError(f"No service principal for {app_registration_client_id}", not_found_message)
     return principal_id
 
 
