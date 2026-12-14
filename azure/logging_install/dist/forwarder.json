@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "12652139719204831429"
+      "templateHash": "1044650225980038468"
     }
   },
   "parameters": {
@@ -72,16 +72,11 @@
     "datadogSite": {
       "type": "string",
       "defaultValue": "datadoghq.com",
-      "allowedValues": [
-        "datadoghq.com",
-        "datadoghq.eu",
-        "ap1.datadoghq.com",
-        "ap2.datadoghq.com",
-        "uk1.datadoghq.com",
-        "us3.datadoghq.com",
-        "us5.datadoghq.com",
-        "ddog-gov.com"
-      ]
+      "minLength": 1,
+      "maxLength": 253,
+      "metadata": {
+        "description": "Datadog site hostname, e.g. datadoghq.com, datadoghq.eu, us3.datadoghq.com. Any site is accepted."
+      }
     },
     "enableVnetIntegration": {
       "type": "bool",

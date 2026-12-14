@@ -154,11 +154,28 @@
                     {
                       "label": "US1-FED",
                       "value": "ddog-gov.com"
+                    },
+                    {
+                      "label": "Other",
+                      "value": "other"
                     }
                   ],
                   "required": false
                 },
                 "visible": true
+              },
+              {
+                "name": "customDatadogSite",
+                "type": "Microsoft.Common.TextBox",
+                "label": "Custom Datadog Site",
+                "placeholder": "example.datadoghq.com",
+                "toolTip": "The hostname of the Datadog site where you login to the datadog app, without https://.",
+                "constraints": {
+                  "required": true,
+                  "regex": "^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$",
+                  "validationMessage": "Must be a Datadog site hostname such as datadoghq.com or us3.datadoghq.com (no https://, path, or trailing slash)."
+                },
+                "visible": "[equals(steps('datadogConfig').datadogIntegration.datadogSite, 'other')]"
               }
             ],
             "visible": true
@@ -261,7 +278,7 @@
       "controlPlaneSubscriptionId": "[steps('basics').controlPlaneSubscription]",
       "controlPlaneResourceGroupName": "[steps('basics').resourceGroup]",
       "datadogApiKey": "[steps('datadogConfig').datadogIntegration.datadogApiKey]",
-      "datadogSite": "[steps('datadogConfig').datadogIntegration.datadogSite]",
+      "datadogSite": "[if(equals(steps('datadogConfig').datadogIntegration.datadogSite, 'other'), steps('datadogConfig').datadogIntegration.customDatadogSite, steps('datadogConfig').datadogIntegration.datadogSite)]",
       "resourceTagFilters": "[steps('datadogConfig').tagFiltering.resourceTagFilters]",
       "piiScrubberRules": "[steps('datadogConfig').logsPiiFiltering.piiFilterConfigs]"
     }
