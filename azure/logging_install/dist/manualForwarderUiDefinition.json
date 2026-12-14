@@ -41,37 +41,15 @@
             },
             {
               "name": "datadogSite",
-              "type": "Microsoft.Common.DropDown",
-              "label": "Datadog Site",
-              "defaultValue": "US1 (datadoghq.com)",
-              "toolTip": "Select the Datadog site that matches your account region.",
-              "constraints": {
-                "required": true,
-                "allowedValues": [
-                  { "label": "US1 (datadoghq.com)",     "value": "datadoghq.com" },
-                  { "label": "EU1 (datadoghq.eu)",       "value": "datadoghq.eu" },
-                  { "label": "US3 (us3.datadoghq.com)",  "value": "us3.datadoghq.com" },
-                  { "label": "US5 (us5.datadoghq.com)",  "value": "us5.datadoghq.com" },
-                  { "label": "AP1 (ap1.datadoghq.com)",  "value": "ap1.datadoghq.com" },
-                  { "label": "AP2 (ap2.datadoghq.com)",  "value": "ap2.datadoghq.com" },
-                  { "label": "UK1 (uk1.datadoghq.com)",  "value": "uk1.datadoghq.com" },
-                  { "label": "FED (ddog-gov.com)",        "value": "ddog-gov.com" },
-                  { "label": "Other",                     "value": "other" }
-                ]
-              }
-            },
-            {
-              "name": "customDatadogSite",
               "type": "Microsoft.Common.TextBox",
-              "label": "Custom Datadog Site",
-              "placeholder": "example.datadoghq.com",
-              "toolTip": "The hostname of your Datadog site, without https://.",
+              "label": "Datadog Site",
+              "defaultValue": "datadoghq.com",
+              "toolTip": "The Datadog site hostname where you log in to Datadog, without https://. See [Datadog sites](https://docs.datadoghq.com/getting_started/site/).",
               "constraints": {
                 "required": true,
                 "regex": "^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$",
                 "validationMessage": "Must be a Datadog site hostname such as datadoghq.com or us3.datadoghq.com (no https://, path, or trailing slash)."
-              },
-              "visible": "[equals(steps('forwarder').datadogSite, 'other')]"
+              }
             },
             {
               "name": "environmentName",
@@ -212,7 +190,7 @@
     "outputs": {
       "parameters": {
         "datadogApiKey":                         "[steps('forwarder').datadogApiKey.password]",
-        "datadogSite":                           "[if(equals(steps('forwarder').datadogSite, 'other'), steps('forwarder').customDatadogSite, steps('forwarder').datadogSite)]",
+        "datadogSite":                           "[steps('forwarder').datadogSite]",
         "environmentName":                       "[steps('forwarder').environmentName]",
         "jobName":                               "[steps('forwarder').jobName]",
         "storageAccountSku":                     "[steps('forwarder').storageAccountSku]",
