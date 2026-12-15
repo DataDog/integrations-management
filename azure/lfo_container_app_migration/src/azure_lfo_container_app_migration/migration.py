@@ -97,6 +97,7 @@ def _log_migration_plan(caj_config: Configuration, migration_steps: list[Step], 
     log.info(f"Datadog site: {caj_config.datadog_site}")
     log.info(f"Datadog API key: {f'set (ending in {api_key[-4:]})' if api_key else 'NOT SET'}")
     log.info(f"Resource tag filters: {caj_config.resource_tag_filters or '(none)'}")
+    log.info(f"Resource provider configs: {caj_config.resource_provider_configs or '(none)'}")
     log.info(f"PII scrubber rules: {'set' if caj_config.pii_scrubber_rules else '(none)'}")
     log.info(f"Datadog telemetry: {caj_config.datadog_telemetry}")
     log.info(f"Log level: {caj_config.log_level}")
@@ -177,6 +178,7 @@ def _build_caj_config(function_app_config: Configuration) -> Configuration:
         datadog_api_key=function_app_config.datadog_api_key,
         datadog_site=function_app_config.datadog_site,
         resource_tag_filters=function_app_config.resource_tag_filters,
+        resource_provider_configs=function_app_config.resource_provider_configs,
         pii_scrubber_rules=function_app_config.pii_scrubber_rules,
         datadog_telemetry=function_app_config.datadog_telemetry,
         log_level=function_app_config.log_level,

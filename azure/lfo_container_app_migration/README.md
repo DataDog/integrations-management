@@ -3,7 +3,7 @@ This script migrates an existing Datadog Azure Automated Log Forwarding installa
 
 New installations have used Container App Jobs since August 3, 2026. Only installations created before that date need this migration. Updating an installation with the installer does not migrate it.
 
-Log forwarders are not changed. The new control plane keeps the existing configuration: monitored subscriptions, Datadog API key and site, resource tag filters, PII scrubber rules, telemetry setting, and log level.
+Log forwarders are not changed. The new control plane keeps the existing configuration: monitored subscriptions, Datadog API key and site, resource tag filters, resource provider configs, PII scrubber rules, telemetry setting, and log level.
 
 # Prerequisites
 The migration creates and deletes resources, and creates role assignments, in the control plane subscription and in every monitored subscription. On each of those subscriptions you need either Owner, or Contributor plus User Access Administrator or Role Based Access Control Administrator. Without them, the migration fails partway and rolls back.

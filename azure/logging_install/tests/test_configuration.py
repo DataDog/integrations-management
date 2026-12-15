@@ -109,6 +109,14 @@ class TestConfiguration(TestCase):
         self.assertTrue(config.datadog_telemetry)
         self.assertEqual(config.log_level, "DEBUG")
 
+    def test_resource_provider_configs_whitespace_is_stripped(self):
+        """Test whitespace-only resource provider configs are stored as empty, which the log forwarder treats as all enabled"""
+        configs = '{"logs_enabled_default":false}'
+        for value, expected in (("  ", ""), ("\n", ""), (f"  {configs}\n", configs)):
+            with self.subTest(value=value):
+                config = self.create_test_config(resource_provider_configs=value)
+                self.assertEqual(config.resource_provider_configs, expected)
+
     # ===== Control Plane ID Generation Tests ===== #
 
     def test_generate_control_plane_id_deterministic(self):
