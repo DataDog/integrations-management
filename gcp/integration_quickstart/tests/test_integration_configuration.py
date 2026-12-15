@@ -1245,10 +1245,6 @@ class TestMainLogsForwardingConfiguration(unittest.TestCase):
         self.assertEqual(df_args[4].max_workers, 7)
         self.assertEqual(df_args[4].batch_size, 111)
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestCreateIntegrationWithPermissionsConfiguredProjects(unittest.TestCase):
     """create_integration_with_permissions returns the projects it set up."""
 
@@ -1506,3 +1502,7 @@ class TestMainCreateProjectConfigs(unittest.TestCase):
 
         mock_create_project_configs.assert_not_called()
         self.assertNotIn("create_project_configs", steps)
+
+
+if __name__ == "__main__":
+    unittest.main()
