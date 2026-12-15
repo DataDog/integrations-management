@@ -5,7 +5,7 @@
 import json
 from unittest.mock import MagicMock, patch
 
-from az_shared.errors import ResourceNotFoundError, UserActionRequiredError
+from az_shared.errors import AccessError, RefreshTokenError, ResourceNotFoundError, UserActionRequiredError
 from integration_quickstart.tests.dd_test_case import DDTestCase
 
 from az_shared.logs import log
@@ -21,6 +21,7 @@ from azure_integration_quickstart.storage_accounts import (
     list_storage_accounts,
     merge_inventory_policy,
     set_up_storage_account,
+    summarize_error,
 )
 
 MODULE = "azure_integration_quickstart.storage_accounts"
@@ -52,8 +53,9 @@ class TestMergeInventoryPolicy(DDTestCase):
         policy = merge_inventory_policy({"enabled": True, "rules": [earlier_datadog_rule, CUSTOMER_RULE]}, True)
         self.assertEqual(policy["rules"], [CUSTOMER_RULE, build_inventory_rule(True)])
 
-    def test_enables_a_disabled_policy(self):
-        self.assertTrue(merge_inventory_policy({"enabled": False, "rules": []}, False)["enabled"])
+    def test_refuses_to_turn_on_a_disabled_policy(self):
+        with self.assertRaises(ValueError):
+            merge_inventory_policy({"enabled": False, "rules": [CUSTOMER_RULE]}, False)
 
 
 class TestBuildInventoryRule(DDTestCase):
@@ -109,50 +111,75 @@ class TestGetInventoryPolicy(DDTestCase):
 
 
 class TestInventoryPolicyLookupLogs(DDTestCase):
-    def test_hides_the_no_policy_error_and_keeps_other_errors(self):
+    @staticmethod
+    def failing_lookup(stderr: str):
+        def fake_execute_json(_cmd):
+            # What the CLI runner logs before raising.
+            log.error("Command failed: az storage account blob-inventory-policy show")
+            log.error(stderr)
+            raise RuntimeError(f"Command failed\nstderr: {stderr}")
+
+        return fake_execute_json
+
+    def test_hides_the_no_policy_error(self):
+        not_found = "ERROR: (BlobInventoryPolicyNotFound) Blob inventory policy does not exist"
         with self.assertLogs("logging_installer", level="ERROR") as captured:
-            log.error("Command failed: az storage account blob-inventory-policy show --account-name accounta")
-            log.error("ERROR: (BlobInventoryPolicyNotFound) Blob inventory policy does not exist")
-            log.error("Command failed: az storage account blob-inventory-policy show --account-name accountb")
-            log.error("ERROR: (AuthorizationFailed) The client does not have authorization")
-            log.error("Command failed: az storage account blob-service-properties update")
-        self.assertEqual(
-            [record.getMessage() for record in captured.records],
-            [
-                "ERROR: (AuthorizationFailed) The client does not have authorization",
-                "Command failed: az storage account blob-service-properties update",
-            ],
-        )
+            with patch(f"{MODULE}.execute_json", side_effect=self.failing_lookup(not_found)):
+                self.assertIsNone(get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg"))
+            log.error("after the lookup")
+        self.assertEqual([record.getMessage() for record in captured.records], ["after the lookup"])
+
+    def test_logs_other_lookup_errors_once(self):
+        denied = "ERROR: (AuthorizationFailed) The client does not have authorization"
+        with self.assertLogs("logging_installer", level="ERROR") as captured:
+            with patch(f"{MODULE}.execute_json", side_effect=self.failing_lookup(denied)):
+                with self.assertRaises(RuntimeError):
+                    get_inventory_policy(SUBSCRIPTION_ID, "accounta", "rg")
+        self.assertEqual(len(captured.records), 1)
+        self.assertIn(denied, captured.records[0].getMessage())
+
+    def test_keeps_errors_outside_the_lookup_that_mention_it(self):
+        message = "Setup failed after BlobInventoryPolicyNotFound"
+        with self.assertLogs("logging_installer", level="ERROR") as captured:
+            log.error(message)
+        self.assertEqual([record.getMessage() for record in captured.records], [message])
+
+
+def build_raw_storage_account(name: str, kind: str = "StorageV2", sku_tier: str = "Standard") -> dict:
+    return {
+        "name": name,
+        "resourceGroup": "rg",
+        "primaryLocation": "eastus",
+        "id": f"{name}-id",
+        "kind": kind,
+        "sku": {"tier": sku_tier},
+    }
 
 
 class TestListStorageAccounts(DDTestCase):
-    def test_lists_supported_accounts_and_names_unsupported_ones(self):
-        raw_storage_accounts = [
-            {
-                "name": "accounta",
-                "resourceGroup": "rg",
-                "primaryLocation": "eastus",
-                "id": STORAGE_ACCOUNT.resource_id,
-                "kind": "StorageV2",
-                "isHnsEnabled": True,
-            },
-            {"name": "files", "resourceGroup": "rg", "primaryLocation": "eastus", "id": "id", "kind": "FileStorage"},
-        ]
-
+    def list_with(self, raw_storage_accounts: list, read_storage_account) -> tuple:
         def fake_execute_json(cmd):
             command = str(cmd)
             if "account list" in command:
                 return raw_storage_accounts
-            if "blob-service-properties show" in command:
-                return True
-            if "blob-inventory-policy show" in command:
-                raise ResourceNotFoundError("ResourceNotFound")
-            raise AssertionError(command)
+            return read_storage_account(command)
 
         with patch(f"{MODULE}.execute_json", side_effect=fake_execute_json):
-            storage_accounts, unsupported_names = list_storage_accounts(SUBSCRIPTION_ID)
+            return list_storage_accounts(SUBSCRIPTION_ID)
 
-        self.assertEqual(unsupported_names, ["files"])
+    @staticmethod
+    def readable(command: str):
+        if "blob-service-properties show" in command:
+            return True
+        if "blob-inventory-policy show" in command:
+            raise ResourceNotFoundError("ResourceNotFound")
+        raise AssertionError(command)
+
+    def test_lists_supported_accounts(self):
+        raw_storage_account = {**build_raw_storage_account("accounta"), "isHnsEnabled": True}
+        storage_accounts, unavailable = self.list_with([raw_storage_account], self.readable)
+
+        self.assertEqual(unavailable, [])
         self.assertEqual(
             [storage_account.to_datadog_payload() for storage_account in storage_accounts],
             [
@@ -167,27 +194,118 @@ class TestListStorageAccounts(DDTestCase):
         )
         self.assertTrue(storage_accounts[0].is_hns_enabled)
 
+    def test_reports_why_each_other_account_cant_be_set_up(self):
+        def read_storage_account(command: str):
+            if "unreadable" in command:
+                raise AccessError("no access")
+            if "paused" in command and "blob-inventory-policy show" in command:
+                return {"policy": {"enabled": False, "rules": [CUSTOMER_RULE]}}
+            return self.readable(command)
+
+        storage_accounts, unavailable = self.list_with(
+            [
+                build_raw_storage_account("accounta"),
+                build_raw_storage_account("files", kind="FileStorage"),
+                build_raw_storage_account("premiumpage", sku_tier="Premium"),
+                build_raw_storage_account("premiumblock", kind="BlockBlobStorage", sku_tier="Premium"),
+                build_raw_storage_account("unreadable"),
+                build_raw_storage_account("paused"),
+            ],
+            read_storage_account,
+        )
+
+        self.assertEqual([account.name for account in storage_accounts], ["accounta", "premiumblock"])
+        reasons = {account.name: account.reason for account in unavailable}
+        self.assertEqual(reasons["files"], "FileStorage accounts don't support Blob Inventory")
+        self.assertEqual(reasons["premiumpage"], "Premium page blob accounts don't support Blob Inventory")
+        self.assertIn("Couldn't read this storage account", reasons["unreadable"])
+        self.assertIn("inventory policy is turned off", reasons["paused"])
+        self.assertEqual(
+            unavailable[0].to_datadog_payload(),
+            {"name": "files", "resource_group": "rg", "region": "eastus", "reason": reasons["files"]},
+        )
+
+    def test_an_error_that_stops_every_account_fails_the_listing(self):
+        def expired(_command: str):
+            raise RefreshTokenError("AADSTS700082")
+
+        with self.assertRaises(RefreshTokenError):
+            self.list_with([build_raw_storage_account("accounta")], expired)
+
+
+class TestSummarizeError(DDTestCase):
+    def test_keeps_only_the_azure_error_code_and_message(self):
+        error = RuntimeError(
+            "Command failed: az storage account blob-service-properties update\nstdout: \n"
+            "stderr: ERROR: (ScopeLocked) The scope is locked. Please remove the lock and try again.\n"
+            "Code: ScopeLocked\naz version: {}"
+        )
+        self.assertEqual(
+            summarize_error(error), "ScopeLocked: The scope is locked. Please remove the lock and try again."
+        )
+
+    def test_falls_back_to_the_first_line_capped(self):
+        self.assertEqual(summarize_error(RuntimeError("Something else\nmore detail")), "Something else")
+        summary = summarize_error(RuntimeError("x" * 500))
+        self.assertEqual(len(summary), 200)
+        self.assertTrue(summary.endswith("…"))
+
+    def test_uses_the_action_for_errors_the_user_can_fix(self):
+        self.assertTrue(summarize_error(AccessError("denied")).startswith("You don't have the necessary"))
+
+
+EVENT_HUB = EventHub(name="datadog-eventhub", namespace="datadog-ns", region="eastus", authorization_rule_id="rule-id")
+
 
 class TestSetUpStorageAccount(DDTestCase):
     def setUp(self):
         self.execute: MagicMock = self.patch(f"{MODULE}.execute", return_value="")
-        self.patch(f"{MODULE}.execute_json", return_value={"exists": False})
-        self.patch(f"{MODULE}.get_inventory_policy", return_value={"rules": [CUSTOMER_RULE]})
+        self.existing_diagnostic_settings: list = []
+
+        def fake_execute_json(cmd):
+            if "diagnostic-settings list" in str(cmd):
+                return self.existing_diagnostic_settings
+            return {"exists": False}
+
+        self.patch(f"{MODULE}.execute_json", side_effect=fake_execute_json)
+        self.get_inventory_policy = self.patch(
+            f"{MODULE}.get_inventory_policy", return_value={"enabled": True, "rules": [CUSTOMER_RULE]}
+        )
 
     def executed_commands(self) -> list[str]:
         return [str(call.args[0]) for call in self.execute.call_args_list]
 
-    def test_runs_every_setup_step(self):
+    def test_runs_every_setup_step_with_the_role_first(self):
         set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", None)
         commands = self.executed_commands()
-        self.assertIn("--enable-last-access-tracking true", commands[0])
-        self.assertIn("container-rm create", commands[1])
-        self.assertIn("blob-inventory-policy create", commands[2])
-        self.assertIn("role assignment create", commands[3])
+        self.assertIn("container-rm create", commands[0])
+        self.assertIn("role assignment create", commands[1])
+        self.assertIn("--enable-last-access-tracking true", commands[2])
+        self.assertIn("blob-inventory-policy create", commands[3])
+
+    def test_without_role_permission_changes_nothing_else(self):
+        def fake_execute(cmd):
+            if "role assignment create" in str(cmd):
+                raise AccessError("denied")
+            return ""
+
+        self.execute.side_effect = fake_execute
+        with self.assertRaises(UserActionRequiredError) as raised:
+            set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", None)
+        self.assertIn("Owner or User Access Administrator", raised.exception.user_action_message)
+        self.assertFalse(any("blob-inventory-policy" in command for command in self.executed_commands()))
+        self.assertFalse(any("last-access" in command for command in self.executed_commands()))
+
+    def test_leaves_a_disabled_policy_alone(self):
+        self.get_inventory_policy.return_value = {"enabled": False, "rules": [CUSTOMER_RULE]}
+        with self.assertRaises(UserActionRequiredError) as raised:
+            set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", None)
+        self.assertIn("turned off", raised.exception.user_action_message)
+        self.assertFalse(any("blob-inventory-policy create" in command for command in self.executed_commands()))
 
     def test_sends_back_the_customer_rules(self):
         set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", None)
-        policy_cmd = self.execute.call_args_list[2].args[0]
+        policy_cmd = self.execute.call_args_list[3].args[0]
         policy = json.loads(policy_cmd[policy_cmd.index("--policy") + 1].strip("'"))
         self.assertEqual([rule["name"] for rule in policy["rules"]], ["customer-rule", INVENTORY_RULE_NAME])
 
@@ -205,16 +323,37 @@ class TestSetUpStorageAccount(DDTestCase):
         self.assertFalse(any("diagnostic-settings" in command for command in self.executed_commands()))
 
     def test_sends_access_logs_to_the_event_hub(self):
-        event_hub = EventHub(
-            name="datadog-eventhub", namespace="datadog-ns", region="eastus", authorization_rule_id="rule-id"
-        )
-        set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", event_hub)
+        self.assertIsNone(set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", EVENT_HUB))
         diagnostic_setting_command = self.executed_commands()[-1]
         self.assertIn("diagnostic-settings create", diagnostic_setting_command)
         self.assertIn(f"--resource {STORAGE_ACCOUNT.resource_id}/blobServices/default", diagnostic_setting_command)
         self.assertIn("--event-hub datadog-eventhub --event-hub-rule rule-id", diagnostic_setting_command)
         for category in ("StorageRead", "StorageWrite", "StorageDelete"):
             self.assertIn(category, diagnostic_setting_command)
+
+    def test_skips_access_logs_that_already_go_to_an_event_hub(self):
+        forwarder_setting = {
+            "name": "forwarder-setting",
+            "eventHubAuthorizationRuleId": "forwarder-rule-id",
+            "logs": [{"categoryGroup": "allLogs", "enabled": True}],
+        }
+        unrelated_settings = [
+            {"name": "workspace-only", "logs": [{"category": "StorageRead", "enabled": True}]},
+            {
+                "name": "transactions-only",
+                "eventHubAuthorizationRuleId": "rule",
+                "logs": [{"category": "StorageRead", "enabled": False}],
+            },
+        ]
+        for settings, should_skip in ((unrelated_settings, False), ([*unrelated_settings, forwarder_setting], True)):
+            self.execute.reset_mock()
+            # Older Azure CLI versions wrap the list.
+            self.existing_diagnostic_settings = {"value": settings}
+            warning = set_up_storage_account(SUBSCRIPTION_ID, STORAGE_ACCOUNT, "principal-id", EVENT_HUB)
+            created = any("diagnostic-settings create" in command for command in self.executed_commands())
+            self.assertEqual(created, not should_skip)
+            self.assertEqual(warning is not None, should_skip)
+        self.assertIn("forwarder-setting", warning)
 
 
 class TestListEventHubs(DDTestCase):

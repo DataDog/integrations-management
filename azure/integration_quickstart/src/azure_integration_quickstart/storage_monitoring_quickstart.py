@@ -11,14 +11,13 @@ accounts that were really set up.
 
 import json
 import os
-import re
 import sys
 from collections.abc import Mapping, Sequence
 from typing import Optional
 from urllib.error import HTTPError
 
 from az_shared.auth import set_subscription
-from az_shared.errors import AccessError, UserActionRequiredError
+from az_shared.errors import AccessError
 from az_shared.script_status import Status, StatusReporter
 from azure_integration_quickstart.constants import STORAGE_MONITORING_WORKFLOW_TYPE
 from azure_integration_quickstart.quickstart_shared import (
@@ -27,6 +26,7 @@ from azure_integration_quickstart.quickstart_shared import (
     validate_environment_variables,
 )
 from azure_integration_quickstart.storage_accounts import (
+    RUN_ENDING_ERRORS,
     EventHub,
     StorageAccount,
     ensure_insights_provider_registered,
@@ -34,6 +34,7 @@ from azure_integration_quickstart.storage_accounts import (
     list_event_hubs,
     list_storage_accounts,
     set_up_storage_account,
+    summarize_error,
 )
 from azure_integration_quickstart.user_selections import (
     StorageMonitoringUserSelections,
@@ -42,8 +43,6 @@ from azure_integration_quickstart.user_selections import (
 from azure_integration_quickstart.util import dd_request
 
 SETUP_STEP_ID = "setup"
-# How the Azure CLI states an error in its stderr, e.g. "ERROR: (ScopeLocked) The scope ... is locked."
-AZURE_CLI_ERROR = re.compile(r"ERROR: \((?P<code>\w+)\) (?P<message>[^\n]+)")
 STORAGE_MONITORING_ENVIRONMENT_VARS = ("AZURE_SUBSCRIPTION_ID", "DATADOG_APP_REGISTRATION_CLIENT_ID")
 
 
@@ -97,42 +96,46 @@ def get_access_log_event_hubs_by_region(
     return event_hubs_by_region
 
 
-def get_failure_message(error: Exception) -> str:
-    """A short reason to show next to the storage account; the shell already has the full error."""
-    if isinstance(error, UserActionRequiredError):
-        return error.user_action_message
-    if azure_cli_error := AZURE_CLI_ERROR.search(str(error)):
-        return f"{azure_cli_error['code']}: {azure_cli_error['message']}"
-    return str(error)
-
-
 def set_up_storage_accounts(
     status: StatusReporter,
     subscription_id: str,
     storage_accounts: Sequence[StorageAccount],
     principal_id: str,
     access_log_event_hubs_by_region: Mapping[str, EventHub],
-) -> list[str]:
-    """Set up each storage account, reporting its result. Returns the names of those that failed."""
+    access_log_failure: Optional[str] = None,
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Set up each storage account, reporting its result. Returns the names of those that failed, and the
+    warnings for those set up, as the Datadog UI reads them.
+
+    With access_log_failure, access logs were asked for but couldn't be turned
+    on: each account is set up without them, with that warning.
+    """
     failed_names = []
+    warnings = []
     for storage_account in storage_accounts:
         step_id = get_storage_account_step_id(storage_account.name)
         print(f"Setting up storage account {storage_account.name}...")
         status.report(step_id, Status.IN_PROGRESS, f"Setting up {storage_account.name}")
         try:
             access_log_event_hub: Optional[EventHub] = access_log_event_hubs_by_region.get(storage_account.region)
-            set_up_storage_account(subscription_id, storage_account, principal_id, access_log_event_hub)
+            warning = set_up_storage_account(subscription_id, storage_account, principal_id, access_log_event_hub)
+        except RUN_ENDING_ERRORS:
+            # The `setup` step reports it, and Datadog shows the error.
+            raise
         except Exception as e:
             # One storage account failing must not stop the others; Datadog
             # shows each failure next to its storage account.
-            message = get_failure_message(e)
+            message = summarize_error(e)
             print(f"  Failed: {message}")
             status.report(step_id, Status.FAILED, message)
             failed_names.append(storage_account.name)
         else:
-            print("  Done.")
+            warning = access_log_failure or warning
+            print(f"  Done. {warning}" if warning else "  Done.")
+            if warning:
+                warnings.append({"name": storage_account.name, "warning": warning})
             status.report(step_id, Status.FINISHED, f"Set up {storage_account.name}")
-    return failed_names
+    return failed_names, warnings
 
 
 def main():
@@ -157,7 +160,7 @@ def main():
         principal_id = get_app_registration_principal_id(os.environ["DATADOG_APP_REGISTRATION_CLIENT_ID"])
 
     with status.report_step("storage_accounts", "Listing storage accounts") as step_metadata:
-        storage_accounts, unsupported_names = list_storage_accounts(subscription_id)
+        storage_accounts, unavailable_storage_accounts = list_storage_accounts(subscription_id)
         try:
             event_hubs = list_event_hubs(subscription_id)
             can_list_event_hubs = True
@@ -168,10 +171,15 @@ def main():
         step_metadata["storage_accounts"] = [
             storage_account.to_datadog_payload() for storage_account in storage_accounts
         ]
+        step_metadata["unavailable_storage_accounts"] = [
+            storage_account.to_datadog_payload() for storage_account in unavailable_storage_accounts
+        ]
         step_metadata["event_hubs"] = [event_hub.to_datadog_payload() for event_hub in event_hubs]
+        # Lets the UI tell "couldn't list" from "none in this region".
+        step_metadata["can_list_event_hubs"] = can_list_event_hubs
     # Printed after the step: the step's spinner shares the line while it runs.
-    if unsupported_names:
-        print(f"Skipped storage accounts that don't support Blob Inventory: {', '.join(unsupported_names)}")
+    for unavailable_storage_account in unavailable_storage_accounts:
+        print(f"Can't set up {unavailable_storage_account.name}: {unavailable_storage_account.reason}")
     if names_without_policy := [
         account.name for account in storage_accounts if not account.has_existing_inventory_policy
     ]:
@@ -186,11 +194,24 @@ def main():
             selections, selected_storage_accounts, event_hubs
         )
 
-    with status.report_step(SETUP_STEP_ID):
+    with status.report_step(SETUP_STEP_ID) as step_metadata:
+        access_log_failure = None
         if access_log_event_hubs_by_region:
-            ensure_insights_provider_registered(subscription_id)
-        failed_names = set_up_storage_accounts(
-            status, subscription_id, selected_storage_accounts, principal_id, access_log_event_hubs_by_region
+            try:
+                ensure_insights_provider_registered(subscription_id)
+            except RUN_ENDING_ERRORS:
+                raise
+            except Exception as e:
+                # Inventory doesn't need it: only access logs are skipped.
+                access_log_failure = f"Access logs weren't turned on: {summarize_error(e)}"
+                print(access_log_failure)
+        failed_names, step_metadata["storage_account_warnings"] = set_up_storage_accounts(
+            status,
+            subscription_id,
+            selected_storage_accounts,
+            principal_id,
+            {} if access_log_failure else access_log_event_hubs_by_region,
+            access_log_failure,
         )
 
     if failed_names:

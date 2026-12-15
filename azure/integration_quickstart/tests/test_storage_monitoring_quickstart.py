@@ -9,12 +9,11 @@ from unittest import TestCase
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
-from az_shared.errors import AccessError
+from az_shared.errors import AccessError, RefreshTokenError
 from az_shared.script_status import Status
 from azure_integration_quickstart.storage_accounts import EventHub, StorageAccount
 from azure_integration_quickstart.storage_monitoring_quickstart import (
     get_access_log_event_hubs_by_region,
-    get_failure_message,
     get_selected_storage_accounts,
     set_up_storage_accounts,
     was_workflow_disconnected,
@@ -51,11 +50,12 @@ class TestSetUpStorageAccounts(TestCase):
         def fake_set_up(_subscription_id, storage_account, _principal_id, _access_log_event_hub):
             if storage_account.name == "accounta":
                 raise AccessError("no access")
+            return None
 
         with patch(
             "azure_integration_quickstart.storage_monitoring_quickstart.set_up_storage_account", side_effect=fake_set_up
         ):
-            failed_names = set_up_storage_accounts(
+            failed_names, _ = set_up_storage_accounts(
                 status, "subscription-id", [ACCOUNT_A, ACCOUNT_B], "principal-id", {}
             )
 
@@ -72,6 +72,30 @@ class TestSetUpStorageAccounts(TestCase):
         )
         # The page shows the action the user can take, not the raw error.
         self.assertIn("necessary Azure permissions", status.report.call_args_list[1].args[2])
+
+    def test_an_error_that_stops_every_account_ends_the_run(self):
+        status = MagicMock()
+        with patch(f"{MODULE}.set_up_storage_account", side_effect=RefreshTokenError("AADSTS700082")):
+            with self.assertRaises(RefreshTokenError):
+                set_up_storage_accounts(status, "subscription-id", [ACCOUNT_A, ACCOUNT_B], "principal-id", {})
+        # Not reported as a handled per-account failure: the setup step reports it.
+        self.assertNotIn(Status.FAILED, [c.args[1] for c in status.report.call_args_list])
+
+    def test_returns_the_warnings_of_finished_accounts(self):
+        status = MagicMock()
+        with patch(f"{MODULE}.set_up_storage_account", side_effect=["Access logs already go to an Event Hub", None]):
+            _, warnings = set_up_storage_accounts(status, "subscription-id", [ACCOUNT_A, ACCOUNT_B], "principal-id", {})
+        self.assertEqual(warnings, [{"name": "accounta", "warning": "Access logs already go to an Event Hub"}])
+        self.assertEqual(status.report.call_args_list[1].args[1], Status.FINISHED)
+
+    def test_without_access_logs_every_account_is_set_up_with_the_reason(self):
+        status = MagicMock()
+        with patch(f"{MODULE}.set_up_storage_account", return_value=None) as set_up:
+            _, warnings = set_up_storage_accounts(
+                status, "subscription-id", [ACCOUNT_A], "principal-id", {}, "Access logs weren't turned on: denied"
+            )
+        self.assertIsNone(set_up.call_args.args[3])
+        self.assertEqual(warnings, [{"name": "accounta", "warning": "Access logs weren't turned on: denied"}])
 
 
 EAST_US_EVENT_HUB = EventHub(name="hub", namespace="ns", region="eastus", authorization_rule_id="rule-id")
@@ -126,17 +150,3 @@ class TestWasWorkflowDisconnected(TestCase):
         with patch(f"{MODULE}.dd_request", side_effect=not_found):
             self.assertFalse(was_workflow_disconnected("workflow-id"))
 
-
-class TestGetFailureMessage(TestCase):
-    def test_keeps_only_the_azure_error_code_and_message(self):
-        error = RuntimeError(
-            "Command failed: az storage account blob-service-properties update\nstdout: \n"
-            "stderr: ERROR: (ScopeLocked) The scope is locked. Please remove the lock and try again.\n"
-            "Code: ScopeLocked\naz version: {}"
-        )
-        self.assertEqual(
-            get_failure_message(error), "ScopeLocked: The scope is locked. Please remove the lock and try again."
-        )
-
-    def test_falls_back_to_the_whole_error(self):
-        self.assertEqual(get_failure_message(RuntimeError("Something else")), "Something else")
