@@ -528,6 +528,20 @@ def create_dataflow_job(
             "--additional-experiments", "enable_streaming_engine"
         )
 
+    if dataflow_configuration.network:
+        step_reporter.report(
+            message=f"Attaching Dataflow workers to network '{dataflow_configuration.network}'..."
+        )
+        create_dataflow_job_cmd.param("--network", dataflow_configuration.network)
+
+    if dataflow_configuration.subnetwork:
+        step_reporter.report(
+            message=f"Attaching Dataflow workers to subnetwork '{dataflow_configuration.subnetwork}'..."
+        )
+        create_dataflow_job_cmd.param(
+            "--subnetwork", dataflow_configuration.subnetwork
+        )
+
     gcloud(create_dataflow_job_cmd)
 
     step_reporter.report(

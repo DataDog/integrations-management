@@ -927,6 +927,94 @@ class TestCreateDataflowJob(unittest.TestCase):
             f"dataflow jobs run {DATAFLOW_JOB_NAME} --gcs-location gs://dataflow-templates-us-central1/latest/Cloud_PubSub_to_Datadog --region us-central1 --project test-project --service-account-email test-sa@project.iam.gserviceaccount.com --staging-location gs://dataflow-temp-test-project --max-workers 5 --num-workers 1 --parameters {expected_params} --quiet --additional-experiments enable_prime",
         )
 
+    @patch("gcp_shared.dataflow_configuration.gcloud")
+    @patch("gcp_shared.dataflow_configuration.os.environ.get")
+    def test_create_dataflow_job_with_custom_network(self, mock_env_get, mock_gcloud):
+        mock_env_get.return_value = "datadoghq.com"
+        mock_gcloud.side_effect = [None, [], None]
+
+        dataflow_config = DataflowConfiguration(
+            is_dataflow_prime_enabled=False,
+            is_streaming_engine_enabled=False,
+            max_workers=5,
+            num_workers=1,
+            machine_type="n1-standard-1",
+            parallelism=1,
+            batch_size=100,
+            network="custom-vpc",
+        )
+
+        create_dataflow_job(
+            Mock(),
+            "test-project",
+            "test-sa@project.iam.gserviceaccount.com",
+            "us-central1",
+            dataflow_config,
+        )
+
+        last_cmd = str(mock_gcloud.call_args_list[-1][0][0])
+        self.assertIn("--network custom-vpc", last_cmd)
+        self.assertNotIn("--subnetwork", last_cmd)
+
+    @patch("gcp_shared.dataflow_configuration.gcloud")
+    @patch("gcp_shared.dataflow_configuration.os.environ.get")
+    def test_create_dataflow_job_with_custom_subnetwork(
+        self, mock_env_get, mock_gcloud
+    ):
+        mock_env_get.return_value = "datadoghq.com"
+        mock_gcloud.side_effect = [None, [], None]
+
+        dataflow_config = DataflowConfiguration(
+            is_dataflow_prime_enabled=False,
+            is_streaming_engine_enabled=False,
+            max_workers=5,
+            num_workers=1,
+            machine_type="n1-standard-1",
+            parallelism=1,
+            batch_size=100,
+            network="custom-vpc",
+            subnetwork="regions/us-central1/subnetworks/custom-subnet",
+        )
+
+        create_dataflow_job(
+            Mock(),
+            "test-project",
+            "test-sa@project.iam.gserviceaccount.com",
+            "us-central1",
+            dataflow_config,
+        )
+
+        last_cmd = str(mock_gcloud.call_args_list[-1][0][0])
+        self.assertIn("--network custom-vpc", last_cmd)
+        self.assertIn(
+            "--subnetwork regions/us-central1/subnetworks/custom-subnet", last_cmd
+        )
+
+    @patch("gcp_shared.dataflow_configuration.gcloud")
+    @patch("gcp_shared.dataflow_configuration.os.environ.get")
+    def test_create_dataflow_job_defaults_omit_network_flags(
+        self, mock_env_get, mock_gcloud
+    ):
+        mock_env_get.return_value = "datadoghq.com"
+        mock_gcloud.side_effect = [None, [], None]
+
+        dataflow_config = DataflowConfiguration(
+            is_dataflow_prime_enabled=False,
+            is_streaming_engine_enabled=False,
+        )
+
+        create_dataflow_job(
+            Mock(),
+            "test-project",
+            "test-sa@project.iam.gserviceaccount.com",
+            "us-central1",
+            dataflow_config,
+        )
+
+        last_cmd = str(mock_gcloud.call_args_list[-1][0][0])
+        self.assertNotIn("--network", last_cmd)
+        self.assertNotIn("--subnetwork", last_cmd)
+
 
 if __name__ == "__main__":
     unittest.main()
