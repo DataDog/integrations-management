@@ -9,7 +9,11 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.error import HTTPError
 
-from azure_integration_quickstart.constants import APP_REGISTRATION_WORKFLOW_TYPE, LOG_FORWARDING_WORKFLOW_TYPE
+from azure_integration_quickstart.constants import (
+    APP_REGISTRATION_WORKFLOW_TYPE,
+    LOG_FORWARDING_WORKFLOW_TYPE,
+    STORAGE_MONITORING_WORKFLOW_TYPE,
+)
 from azure_integration_quickstart.scopes import (
     ManagementGroup,
     Scope,
@@ -140,3 +144,38 @@ def _poll_and_parse_log_forwarding_selections(workflow_id: str) -> LogForwarding
 def receive_log_forwarding_selections(workflow_id: str) -> LogForwardingUserSelections:
     """Poll and wait for the user to submit their log forwarding user selections."""
     return _poll_and_parse_log_forwarding_selections(workflow_id)
+
+
+@dataclass
+class StorageMonitoringUserSelections:
+    """The selections the user has made in the Storage Management onboarding UI."""
+
+    storage_account_names: list[str]
+    # The (namespace, name) of the Event Hub for each region's access logs; empty when access logging is off.
+    access_log_event_hubs_by_region: dict[str, tuple[str, str]]
+
+
+def receive_storage_monitoring_selections(workflow_id: str) -> StorageMonitoringUserSelections:
+    """Poll and wait for the user to submit their storage monitoring selections."""
+    while True:
+        try:
+            status_response, _ = dd_request(
+                "GET", f"/api/unstable/integration/azure/workflow/{STORAGE_MONITORING_WORKFLOW_TYPE}/{workflow_id}"
+            )
+        except HTTPError as e:
+            if e.code == 404:
+                time.sleep(1)
+                continue
+            raise RuntimeError("Error retrieving user selections from Datadog") from e
+        metadata = json.loads(status_response)["data"]["attributes"]["metadata"]
+        if "selections" not in metadata:
+            time.sleep(1)
+            continue
+        selections = metadata["selections"]
+        return StorageMonitoringUserSelections(
+            storage_account_names=[storage_account["name"] for storage_account in selections["storage_accounts"]],
+            access_log_event_hubs_by_region={
+                event_hub["region"]: (event_hub["namespace"], event_hub["name"])
+                for event_hub in selections.get("access_log_event_hubs", [])
+            },
+        )
