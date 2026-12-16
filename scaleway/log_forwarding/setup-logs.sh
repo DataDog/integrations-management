@@ -199,6 +199,7 @@ SCW_REGION="${SCW_REGION:-fr-par}"        # fallback if not configured
 SCW_INSTANCE_IP="${SCW_INSTANCE_IP:-}"       # IP of the Scaleway Instance for audit trail (auto-provisioned if empty)
 SCW_INSTANCE_USER="${SCW_INSTANCE_USER:-root}" # SSH user for the Instance (default: root)
 SCW_ACCOUNT_NAME="${SCW_ACCOUNT_NAME:-}" # defaults to SCW_PROJECT_ID at registration time
+SCW_ACCOUNT_TAGS="${SCW_ACCOUNT_TAGS:-}" # comma-separated key:value tags for the Datadog account
 
 # Auto-provisioning settings — used when SCW_INSTANCE_IP is empty.
 PROVISION_INSTANCE="${PROVISION_INSTANCE:-auto}"                   # auto | true | false
@@ -611,6 +612,13 @@ register_datadog_account() {
 
   local account_name="${SCW_ACCOUNT_NAME:-$SCW_PROJECT_ID}"
 
+  # Omitted when unset so a re-run without tags doesn't send an empty list.
+  local tags_json=null
+  if [[ -n "$SCW_ACCOUNT_TAGS" ]]; then
+    tags_json=$(printf '%s' "$SCW_ACCOUNT_TAGS" \
+      | jq -Rcs 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))')
+  fi
+
   local payload
   payload=$(jq -n \
     --arg name "$account_name" \
@@ -618,6 +626,7 @@ register_datadog_account() {
     --arg org  "$SCW_ORGANIZATION_ID" \
     --arg ak   "$IAM_ACCESS_KEY" \
     --arg sk   "$IAM_SECRET_KEY" \
+    --argjson tags "$tags_json" \
     '{
       data: {
         type: "Account",
@@ -633,7 +642,7 @@ register_datadog_account() {
           }
         }
       }
-    }')
+    } | if $tags != null then .data.attributes.settings.account_tags = $tags else . end')
 
   log "Checking for existing Datadog Scaleway account '${account_name}'..."
   local accounts_resp account_id
