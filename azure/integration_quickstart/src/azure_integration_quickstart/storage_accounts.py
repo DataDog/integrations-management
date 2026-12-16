@@ -7,7 +7,9 @@
 import json
 import re
 import threading
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 
@@ -40,8 +42,6 @@ RUN_ENDING_ERRORS = (
 )
 # How the Azure CLI states an error in its stderr, e.g. "ERROR: (ScopeLocked) The scope ... is locked."
 AZURE_CLI_ERROR = re.compile(r"ERROR: \((?P<code>\w+)\) (?P<message>[^\n]+)")
-MAX_ERROR_SUMMARY_LENGTH = 200
-
 # Datadog's inventory reader requires Name, AccessTier, Last-Modified,
 # Content-Length and ServerEncrypted, and reads the rest when present.
 HNS_INVENTORY_SCHEMA_FIELDS = [
@@ -65,17 +65,14 @@ ACCESS_LOG_CATEGORY_GROUPS = ("allLogs", "audit")
 
 
 def summarize_error(error: Exception) -> str:
-    """A short reason to show in the Datadog UI; the shell already has the full error."""
+    """The error's message without the command and CLI output around it, for the Datadog UI."""
     if isinstance(error, UserActionRequiredError):
         message = error.user_action_message
     elif azure_cli_error := AZURE_CLI_ERROR.search(str(error)):
         message = f"{azure_cli_error['code']}: {azure_cli_error['message']}"
     else:
         message = str(error)
-    first_line = message.strip().split("\n", 1)[0]
-    if len(first_line) <= MAX_ERROR_SUMMARY_LENGTH:
-        return first_line
-    return first_line[: MAX_ERROR_SUMMARY_LENGTH - 1] + "…"
+    return message.strip().split("\n", 1)[0]
 
 
 def normalize_region(region: str) -> str:
@@ -179,39 +176,43 @@ DISABLED_INVENTORY_POLICY_MESSAGE = (
     "Its blob inventory policy is turned off, and turning it on would also run your paused rules. "
     "Turn the policy on in Azure, then run a new command from the onboarding page."
 )
-# Set while this thread looks up an inventory policy, whose real failures are
-# logged again by the lookup. A thread-local flag, not log.disabled: storage
-# accounts are listed in threads.
-_inventory_policy_lookup = threading.local()
+# A thread-local flag, not log.disabled: storage accounts are listed in threads.
+_cli_error_logs = threading.local()
+log.addFilter(lambda _record: not getattr(_cli_error_logs, "is_quiet", False))
 
 
-# Azure answers "no policy" with an error, which the CLI runner would print as
-# a failure for every such account; the quickstart prints a plain line instead.
-log.addFilter(lambda _record: not getattr(_inventory_policy_lookup, "is_active", False))
+@contextmanager
+def quiet_cli_error_logs() -> Iterator[None]:
+    """Drop the CLI runner's logs of failed commands (the command, then az's error, which repeats itself),
+    for callers that print the error once themselves."""
+    was_quiet = getattr(_cli_error_logs, "is_quiet", False)
+    _cli_error_logs.is_quiet = True
+    try:
+        yield
+    finally:
+        _cli_error_logs.is_quiet = was_quiet
 
 
 def get_inventory_policy(subscription_id: str, name: str, resource_group: str) -> Optional[dict[str, Any]]:
     """The storage account's blob inventory policy, or None when it has none."""
-    _inventory_policy_lookup.is_active = True
     try:
-        result = execute_json(
-            _blob_service_cmd(subscription_id, name, resource_group, "blob-inventory-policy", "show").param(
-                "--output", "json"
+        # Azure answers "no policy" with an error, which the CLI runner would
+        # print as a failure for every such account.
+        with quiet_cli_error_logs():
+            result = execute_json(
+                _blob_service_cmd(subscription_id, name, resource_group, "blob-inventory-policy", "show").param(
+                    "--output", "json"
+                )
             )
-        )
     except ResourceNotFoundError:
         return None
     except RuntimeError as e:
         if INVENTORY_POLICY_NOT_FOUND_ERROR in str(e):
             return None
-        # The filter dropped the CLI's own log of this failure.
-        _inventory_policy_lookup.is_active = False
         log.error(str(e))
         # Anything other than "no policy" must stop setup: treating it as no
         # policy would overwrite the customer's inventory rules.
         raise RuntimeError(f"Couldn't read the blob inventory policy of {name}: {e}") from e
-    finally:
-        _inventory_policy_lookup.is_active = False
     return result.get("policy") if result else None
 
 

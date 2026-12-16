@@ -253,11 +253,9 @@ class TestSummarizeError(DDTestCase):
             summarize_error(error), "ScopeLocked: The scope is locked. Please remove the lock and try again."
         )
 
-    def test_falls_back_to_the_first_line_capped(self):
+    def test_falls_back_to_the_first_line_uncut(self):
         self.assertEqual(summarize_error(RuntimeError("Something else\nmore detail")), "Something else")
-        summary = summarize_error(RuntimeError("x" * 500))
-        self.assertEqual(len(summary), 200)
-        self.assertTrue(summary.endswith("…"))
+        self.assertEqual(summarize_error(RuntimeError("x" * 500)), "x" * 500)
 
     def test_uses_the_action_for_errors_the_user_can_fix(self):
         self.assertTrue(summarize_error(AccessError("denied")).startswith("You don't have the necessary"))

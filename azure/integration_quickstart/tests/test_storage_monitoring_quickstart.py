@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 from az_shared.errors import AccessError, RefreshTokenError
+from az_shared.logs import log
 from az_shared.script_status import Status
 from azure_integration_quickstart.storage_accounts import EventHub, StorageAccount, UnavailableStorageAccount
 from azure_integration_quickstart.storage_monitoring_quickstart import (
@@ -73,6 +74,20 @@ class TestSetUpStorageAccounts(TestCase):
         )
         # The page shows the action the user can take, not the raw error.
         self.assertIn("necessary Azure permissions", status.report.call_args_list[1].args[2])
+
+    def test_prints_a_failure_once_without_the_cli_runner_logs(self):
+        def failing_set_up(*_args):
+            log.error("Command failed: az storage container-rm create")
+            log.error("ERROR: (ScopeLocked) The scope is locked.\nCode: ScopeLocked\nMessage: The scope is locked.")
+            raise RuntimeError("Command failed\nstderr: ERROR: (ScopeLocked) The scope is locked.\nCode: ScopeLocked")
+
+        with self.assertLogs("logging_installer", level="ERROR") as captured:
+            with patch(f"{MODULE}.set_up_storage_account", side_effect=failing_set_up), patch("builtins.print") as printed:
+                set_up_storage_accounts(MagicMock(), "subscription-id", [ACCOUNT_A], "principal-id", {})
+            log.error("after setup")
+
+        self.assertEqual([record.getMessage() for record in captured.records], ["after setup"])
+        printed.assert_any_call("  Failed: ScopeLocked: The scope is locked.")
 
     def test_an_error_that_stops_every_account_ends_the_run(self):
         status = MagicMock()

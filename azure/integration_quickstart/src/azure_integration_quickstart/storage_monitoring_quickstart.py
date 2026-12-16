@@ -34,6 +34,7 @@ from azure_integration_quickstart.storage_accounts import (
     get_app_registration_principal_id,
     list_event_hubs,
     list_storage_accounts,
+    quiet_cli_error_logs,
     set_up_storage_account,
     summarize_error,
 )
@@ -156,7 +157,9 @@ def set_up_storage_accounts(
         status.report(step_id, Status.IN_PROGRESS, f"Setting up {storage_account.name}")
         try:
             access_log_event_hub: Optional[EventHub] = access_log_event_hubs_by_region.get(storage_account.region)
-            warning = set_up_storage_account(subscription_id, storage_account, principal_id, access_log_event_hub)
+            # Printed once below as "Failed: …" instead.
+            with quiet_cli_error_logs():
+                warning = set_up_storage_account(subscription_id, storage_account, principal_id, access_log_event_hub)
         except RUN_ENDING_ERRORS:
             # The `setup` step reports it, and Datadog shows the error.
             raise
