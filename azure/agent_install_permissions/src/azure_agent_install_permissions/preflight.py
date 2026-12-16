@@ -1,0 +1,116 @@
+# Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2 License.
+
+# This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
+
+"""Sign-in, service principal lookup and per-subscription permission checks."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Optional
+
+from az_shared.auth import check_login
+from az_shared.errors import ResourceNotFoundError
+from az_shared.execute_cmd import execute_json
+from common.shell import Cmd
+
+from .constants import (
+    ARM_URL,
+    ASSIGN_ROLES_ACTION,
+    AUTHORIZATION_API_VERSION,
+    CREATE_ROLES_ACTION,
+    CUSTOM_ROLE_ID,
+    CUSTOM_ROLE_NAME,
+    FALLBACK_ROLE_ID,
+    FALLBACK_ROLE_NAME,
+)
+from .errors import ServicePrincipalNotFoundError
+from .permissions import allows, get_permissions
+
+MAX_WORKERS = 10
+
+
+@dataclass(frozen=True)
+class ServicePrincipal:
+    object_id: str
+    display_name: str
+    tenant_id: str
+
+
+@dataclass(frozen=True)
+class SubscriptionAccess:
+    can_assign_roles: bool
+    can_create_roles: bool
+    existing_role: Optional[str]
+    error: Optional[str] = None
+
+
+def find_service_principal(client_id: str) -> ServicePrincipal:
+    """Check the user is signed in and find the app registration's service principal in their tenant.
+
+    Raises:
+        AzCliNotInstalledError, AzCliNotAuthenticatedError: If the user isn't signed in.
+        ServicePrincipalNotFoundError: If the service principal isn't in the signed-in tenant.
+    """
+    tenant_id = json.loads(check_login())["tenantId"]
+    try:
+        sp = execute_json(
+            Cmd(["az", "ad", "sp", "show"])
+            .param("--id", client_id)
+            .param("--query", "{id:id, displayName:displayName}")
+            .param("--output", "json")
+        )
+    except (RuntimeError, ResourceNotFoundError) as e:
+        raise ServicePrincipalNotFoundError(client_id, tenant_id) from e
+    if not sp:
+        raise ServicePrincipalNotFoundError(client_id, tenant_id)
+    return ServicePrincipal(object_id=sp["id"], display_name=sp.get("displayName") or client_id, tenant_id=tenant_id)
+
+
+def _applies_to_subscription(assignment_scope: str, subscription_scope: str) -> bool:
+    """Whether an assignment returned for a subscription covers the whole subscription, not just a resource in it."""
+    scope = assignment_scope.lower().rstrip("/")
+    return scope in ("", subscription_scope.lower()) or scope.startswith("/providers/microsoft.management/")
+
+
+def get_existing_role(subscription_id: str, principal_id: str) -> Optional[str]:
+    """Return which of our roles the principal already has on the subscription, directly or inherited."""
+    scope = f"/subscriptions/{subscription_id}"
+    url = (
+        f"{ARM_URL}{scope}/providers/Microsoft.Authorization/roleAssignments"
+        f"?api-version={AUTHORIZATION_API_VERSION}&$filter=atScope()+and+assignedTo('{principal_id}')"
+    )
+    assignments = execute_json(Cmd(["az", "rest"]).param("-u", url).param("--query", "value")) or []
+    role_ids = {
+        a["properties"]["roleDefinitionId"].rsplit("/", 1)[-1].lower()
+        for a in assignments
+        if _applies_to_subscription(a["properties"].get("scope", ""), scope)
+    }
+    if CUSTOM_ROLE_ID in role_ids:
+        return CUSTOM_ROLE_NAME
+    if FALLBACK_ROLE_ID in role_ids:
+        return FALLBACK_ROLE_NAME
+    return None
+
+
+def check_subscription(subscription_id: str, principal_id: str) -> SubscriptionAccess:
+    try:
+        permissions = get_permissions(f"/subscriptions/{subscription_id}")
+    except Exception as e:
+        return SubscriptionAccess(False, False, None, f"Couldn't read your permissions on this subscription: {e}")
+    try:
+        existing_role = get_existing_role(subscription_id, principal_id)
+    except Exception:
+        existing_role = None
+    return SubscriptionAccess(
+        can_assign_roles=allows(permissions, ASSIGN_ROLES_ACTION),
+        can_create_roles=allows(permissions, CREATE_ROLES_ACTION),
+        existing_role=existing_role,
+    )
+
+
+def check_subscriptions(subscriptions: list[str], principal_id: str) -> dict[str, SubscriptionAccess]:
+    """Check every subscription in parallel. Keeps the input order."""
+    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_WORKERS) or 1) as executor:
+        results = list(executor.map(lambda s: check_subscription(s, principal_id), subscriptions))
+    return dict(zip(subscriptions, results))
