@@ -20,7 +20,6 @@ from az_shared.errors import (
 from az_shared.execute_cmd import execute, execute_json
 from az_shared.script_status import Status, StatusReporter
 from azure_integration_quickstart.constants import APP_REGISTRATION_WORKFLOW_TYPE
-from azure_integration_quickstart.extension.vm_extension import list_vms_for_subscriptions, set_extension_latest
 from azure_integration_quickstart.quickstart_shared import (
     login,
     report_existing_log_forwarders,
@@ -207,11 +206,6 @@ def main():
             "client_id": app_registration.client_id,
             "tenant_id": app_registration.tenant_id,
         }
-    if selections.app_registration_config.get("is_agent_enabled"):
-        with status.report_step("agent", "Installing the Datadog Agent"):
-            set_extension_latest(
-                list_vms_for_subscriptions([s.id for s in flatten_scopes_to_unique_subscriptions(selections.scopes)])
-            )
     if selections.log_forwarding_config:
         selected_subs = flatten_scopes_to_unique_subscriptions(selections.scopes)
         # App registration flow is add-only: when an LFO exists, monitored scopes becomes existing ∪ selected.
