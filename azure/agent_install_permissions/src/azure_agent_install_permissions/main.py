@@ -1,0 +1,188 @@
+# Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2 License.
+
+# This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
+
+"""Grant a Datadog app registration the Azure permissions needed to install the Datadog Agent on VMs.
+
+Runs in Azure Cloud Shell as the signed-in user and reports progress to Datadog under WORKFLOW_ID.
+"""
+
+import sys
+from typing import Callable, Optional
+
+from az_shared.errors import InputParamValidationError, UserActionRequiredError
+from az_shared.script_status import Status
+from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError, validate_api_key, validate_app_key
+
+from .assign import ALREADY_ASSIGNED, FAILED, AssignmentResult, AssignmentTarget, assign_roles
+from .config import Config, parse_config
+from .constants import (
+    ASSIGN_ROLES_ACTION,
+    CUSTOM_ROLE_ID,
+    CUSTOM_ROLE_NAME,
+    FALLBACK_ROLE_ID,
+    FALLBACK_ROLE_NAME,
+)
+from .errors import FallbackDeclinedError, NoSubscriptionGrantedError, NoUsableSubscriptionError
+from .preflight import SubscriptionAccess, check_subscriptions, find_service_principal
+from .reporter import Reporter, Step
+from .role import confirm_fallback, ensure_custom_role
+
+DECLINED_REASON = f"You can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
+NO_ASSIGN_REASON = f"You don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
+
+
+def run(
+    config: Config,
+    reporter: Reporter,
+    confirm: Callable[[list[str]], bool] = confirm_fallback,
+) -> dict[str, AssignmentResult]:
+    with reporter.step(Step.LOGIN):
+        sp = find_service_principal(config.client_id)
+        reporter.success(f"Signed in to tenant {sp.tenant_id}")
+        reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
+
+    with reporter.step(Step.PREFLIGHT) as outcome:
+        access = check_subscriptions(config.subscriptions, sp.object_id)
+        outcome.metadata["subscriptions"] = {
+            sub: {
+                "can_assign_roles": a.can_assign_roles,
+                "can_create_roles": a.can_create_roles,
+                "existing_role": a.existing_role,
+            }
+            for sub, a in access.items()
+        }
+        _print_access(reporter, access)
+        if not any(a.existing_role or a.can_assign_roles for a in access.values()):
+            raise NoUsableSubscriptionError(config.subscriptions)
+
+    needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
+    custom_subs = [s for s in needs_grant if access[s].can_create_roles]
+    fallback_subs = [s for s in needs_grant if not access[s].can_create_roles]
+    already_assigned = [s for s, a in access.items() if a.existing_role]
+
+    with reporter.step(Step.ROLE) as outcome:
+        fallback_accepted = bool(fallback_subs) and confirm(fallback_subs)
+        if fallback_subs and not fallback_accepted and not custom_subs and not already_assigned:
+            raise FallbackDeclinedError(fallback_subs)
+        if custom_subs:
+            custom = ensure_custom_role(custom_subs, sp.tenant_id)
+            outcome.metadata["custom_role"] = {
+                "name": CUSTOM_ROLE_NAME,
+                "role_definition_id": custom.role_definition_id,
+                "result": custom.result,
+                "subscriptions": custom_subs,
+            }
+            reporter.success(f"{CUSTOM_ROLE_NAME} role {custom.result}")
+        if fallback_accepted:
+            outcome.metadata["fallback_role"] = {
+                "name": FALLBACK_ROLE_NAME,
+                "role_definition_id": FALLBACK_ROLE_ID,
+                "subscriptions": fallback_subs,
+            }
+            reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
+        if not needs_grant:
+            reporter.success("Datadog already has access on every subscription it can be given access on")
+
+    with reporter.step(Step.ASSIGN) as outcome:
+        targets = {s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs}
+        if fallback_accepted:
+            targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
+        assigned = assign_roles(targets, sp.object_id)
+        results = {sub: _result_for(sub, access[sub], assigned.get(sub)) for sub in config.subscriptions}
+        outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
+        _print_results(reporter, results)
+
+        failures = {sub: r.error or "" for sub, r in results.items() if r.result == FAILED}
+        if len(failures) == len(results):
+            raise NoSubscriptionGrantedError(failures)
+        if failures:
+            outcome.status = Status.WARN
+
+    reporter.done()
+    return results
+
+
+def _result_for(sub: str, access: SubscriptionAccess, assigned: Optional[AssignmentResult]) -> AssignmentResult:
+    if assigned:
+        return assigned
+    if access.existing_role:
+        return AssignmentResult(ALREADY_ASSIGNED, access.existing_role)
+    if access.error:
+        return AssignmentResult(FAILED, None, access.error)
+    if not access.can_assign_roles:
+        return AssignmentResult(FAILED, None, NO_ASSIGN_REASON)
+    return AssignmentResult(FAILED, None, DECLINED_REASON)
+
+
+def _print_access(reporter: Reporter, access: dict[str, SubscriptionAccess]) -> None:
+    for sub, a in access.items():
+        if a.existing_role:
+            reporter.success(f"{sub}: Datadog already has {a.existing_role}")
+        elif a.error:
+            reporter.warning(f"{sub}: {a.error}")
+        elif not a.can_assign_roles:
+            reporter.warning(f"{sub}: you can't assign roles here")
+        elif not a.can_create_roles:
+            reporter.warning(f"{sub}: you can assign roles but can't create custom roles")
+        else:
+            reporter.success(f"{sub}: you can grant access")
+
+
+def _print_results(reporter: Reporter, results: dict[str, AssignmentResult]) -> None:
+    for sub, r in results.items():
+        if r.result == FAILED:
+            reporter.error(f"{sub}: {r.error}")
+        elif r.result == ALREADY_ASSIGNED:
+            reporter.success(f"{sub}: already had {r.role}")
+        else:
+            reporter.success(f"{sub}: granted {r.role}")
+
+
+def _print_summary(results: dict[str, AssignmentResult]) -> None:
+    ok = [s for s, r in results.items() if r.result != FAILED]
+    failed = {s: r for s, r in results.items() if r.result == FAILED}
+    print()
+    print("=" * 60)
+    print(f"✅ Datadog can now install the Agent on VMs in {len(ok)} subscription(s).")
+    if failed:
+        print(f"⚠ {len(failed)} subscription(s) weren't granted. Fix the reasons above and run this command again.")
+    print("=" * 60)
+
+
+def _validate_datadog_keys(config: Config) -> None:
+    try:
+        validate_api_key(config.api_key, config.site)
+    except InvalidAPIKeyError:
+        raise InputParamValidationError(f"DD_API_KEY is not valid for DD_SITE {config.site}") from None
+    try:
+        validate_app_key(config.api_key, config.app_key, config.site)
+    except InvalidAppKeyError:
+        raise InputParamValidationError("DD_APP_KEY is not valid") from None
+
+
+def main() -> None:
+    try:
+        config = parse_config()
+        _validate_datadog_keys(config)
+    except InputParamValidationError as e:
+        print(f"❌ {e.user_action_message}", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        results = run(config, Reporter(config.workflow_id))
+    except UserActionRequiredError as e:
+        print(f"\n❌ {e.user_action_message}", file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        sys.exit(130)
+    except Exception as e:
+        print(f"\n❌ Failed: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    _print_summary(results)
+
+
+if __name__ == "__main__":
+    main()

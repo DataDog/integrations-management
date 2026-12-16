@@ -1,0 +1,220 @@
+# Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2 License.
+
+# This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
+
+"""End-to-end flow of run(), with Azure calls replaced and the status API recorded."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from az_shared.script_status import Status
+from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
+from azure_agent_install_permissions.config import Config
+from azure_agent_install_permissions.constants import (
+    CUSTOM_ROLE_ID,
+    CUSTOM_ROLE_NAME,
+    FALLBACK_ROLE_ID,
+    FALLBACK_ROLE_NAME,
+)
+from azure_agent_install_permissions.errors import (
+    FallbackDeclinedError,
+    NoSubscriptionGrantedError,
+    NoUsableSubscriptionError,
+)
+from azure_agent_install_permissions.main import run
+from azure_agent_install_permissions.preflight import ServicePrincipal, SubscriptionAccess
+from azure_agent_install_permissions.reporter import Reporter
+from azure_agent_install_permissions.role import CustomRoleResult
+
+MODULE = "azure_agent_install_permissions.main"
+SUB_A = "11111111-1111-1111-1111-111111111111"
+SUB_B = "22222222-2222-2222-2222-222222222222"
+SUB_C = "33333333-3333-3333-3333-333333333333"
+
+CAN_CREATE = SubscriptionAccess(True, True, None)
+CAN_ONLY_ASSIGN = SubscriptionAccess(True, False, None)
+CANNOT_ASSIGN = SubscriptionAccess(False, False, None)
+
+
+def _config(subscriptions):
+    return Config("client", subscriptions, "api", "app", "datadoghq.com", "wf")
+
+
+class Flow:
+    """Patches Azure calls for one run() and records what was reported."""
+
+    def __init__(self, access, confirm=False, role_result="created", assign_result=None):
+        self.access = access
+        self.status = MagicMock()
+        self.reporter = Reporter("wf", status_reporter=self.status)
+        self.confirm = MagicMock(return_value=confirm)
+        self.ensure_custom_role = MagicMock(return_value=CustomRoleResult(CUSTOM_ROLE_ID, role_result))
+        self.assign_roles = MagicMock(
+            side_effect=assign_result
+            or (lambda targets, _sp: {s: AssignmentResult(GRANTED, t.role_name) for s, t in targets.items()})
+        )
+
+    def run(self):
+        with (
+            patch(f"{MODULE}.find_service_principal", return_value=ServicePrincipal("sp", "Datadog", "tenant")),
+            patch(f"{MODULE}.check_subscriptions", return_value=self.access),
+            patch(f"{MODULE}.ensure_custom_role", self.ensure_custom_role),
+            patch(f"{MODULE}.assign_roles", self.assign_roles),
+        ):
+            return run(_config(list(self.access)), self.reporter, confirm=self.confirm)
+
+    def final(self, step):
+        """The last (status, metadata) reported for a step."""
+        calls = [c for c in self.status.report.call_args_list if c[0][0] == step]
+        assert calls, f"{step} was never reported"
+        args = calls[-1][0]
+        return args[1], (args[3] if len(args) > 3 else None)
+
+    def reported_steps(self):
+        return [c[0][0] for c in self.status.report.call_args_list]
+
+    def targets(self):
+        return {s: t.role_name for s, t in self.assign_roles.call_args[0][0].items()}
+
+
+def test_happy_path_grants_custom_role():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_CREATE})
+    results = flow.run()
+
+    assert {s: r.result for s, r in results.items()} == {SUB_A: GRANTED, SUB_B: GRANTED}
+    flow.ensure_custom_role.assert_called_once_with([SUB_A, SUB_B], "tenant")
+    flow.confirm.assert_not_called()
+    status, metadata = flow.final("role")
+    assert status == Status.FINISHED
+    assert metadata["custom_role"]["name"] == CUSTOM_ROLE_NAME
+    assert metadata["custom_role"]["result"] == "created"
+    assert "fallback_role" not in metadata
+    assert flow.final("assign") == (
+        Status.FINISHED,
+        {"subscriptions": {s: {"result": GRANTED, "role": CUSTOM_ROLE_NAME} for s in (SUB_A, SUB_B)}},
+    )
+    assert flow.final("done")[0] == Status.FINISHED
+    assert [s for s in dict.fromkeys(flow.reported_steps())] == ["login", "preflight", "role", "assign", "done"]
+
+
+def test_rerun_with_role_updated_reports_updated():
+    flow = Flow({SUB_A: CAN_CREATE}, role_result="updated")
+    flow.run()
+    assert flow.final("role")[1]["custom_role"]["result"] == "updated"
+
+
+def test_already_assigned_subscription_is_skipped():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME), SUB_B: CAN_CREATE})
+    results = flow.run()
+
+    assert flow.targets() == {SUB_B: CUSTOM_ROLE_NAME}
+    flow.ensure_custom_role.assert_called_once_with([SUB_B], "tenant")
+    assert results[SUB_A] == AssignmentResult(ALREADY_ASSIGNED, CUSTOM_ROLE_NAME)
+
+
+def test_everything_already_assigned_needs_no_role_changes():
+    flow = Flow({SUB_A: SubscriptionAccess(False, False, FALLBACK_ROLE_NAME)})
+    results = flow.run()
+
+    flow.ensure_custom_role.assert_not_called()
+    flow.confirm.assert_not_called()
+    assert results[SUB_A].result == ALREADY_ASSIGNED
+    assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_preflight_fails_when_user_cannot_assign_anywhere():
+    flow = Flow({SUB_A: CANNOT_ASSIGN, SUB_B: SubscriptionAccess(False, False, None, "unreadable")})
+    with pytest.raises(NoUsableSubscriptionError):
+        flow.run()
+
+    status, metadata = flow.final("preflight")
+    assert status == Status.USER_ACTIONABLE_ERROR
+    assert metadata["subscriptions"][SUB_A]["can_assign_roles"] is False
+    assert "role" not in flow.reported_steps()
+    assert "done" not in flow.reported_steps()
+
+
+def test_fallback_accepted_grants_vm_contributor():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=True)
+    results = flow.run()
+
+    flow.confirm.assert_called_once_with([SUB_A])
+    flow.ensure_custom_role.assert_not_called()
+    assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+    assert flow.final("role")[1] == {
+        "fallback_role": {"name": FALLBACK_ROLE_NAME, "role_definition_id": FALLBACK_ROLE_ID, "subscriptions": [SUB_A]}
+    }
+    assert results[SUB_A] == AssignmentResult(GRANTED, FALLBACK_ROLE_NAME)
+
+
+def test_fallback_declined_with_nothing_else_stops():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=False)
+    with pytest.raises(FallbackDeclinedError):
+        flow.run()
+
+    assert flow.final("role")[0] == Status.USER_ACTIONABLE_ERROR
+    flow.assign_roles.assert_not_called()
+    assert "done" not in flow.reported_steps()
+
+
+def test_fallback_declined_still_grants_custom_role_elsewhere():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_ONLY_ASSIGN}, confirm=False)
+    results = flow.run()
+
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME}
+    assert results[SUB_B].result == FAILED
+    assert "chose not to use" in results[SUB_B].error
+    assert flow.final("assign")[0] == Status.WARN
+    assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_mixed_custom_and_fallback():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_ONLY_ASSIGN}, confirm=True)
+    flow.run()
+
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME, SUB_B: FALLBACK_ROLE_NAME}
+    metadata = flow.final("role")[1]
+    assert metadata["custom_role"]["subscriptions"] == [SUB_A]
+    assert metadata["fallback_role"]["subscriptions"] == [SUB_B]
+
+
+def test_partial_failure_reports_warn_with_per_subscription_results():
+    def assign(targets, _sp):
+        return {
+            SUB_A: AssignmentResult(GRANTED, CUSTOM_ROLE_NAME),
+            SUB_B: AssignmentResult(FAILED, CUSTOM_ROLE_NAME, "(RequestDisallowedByPolicy) denied"),
+        }
+
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_CREATE, SUB_C: CANNOT_ASSIGN}, assign_result=assign)
+    flow.run()
+
+    status, metadata = flow.final("assign")
+    assert status == Status.WARN
+    assert metadata["subscriptions"][SUB_A]["result"] == GRANTED
+    assert metadata["subscriptions"][SUB_B]["error"] == "(RequestDisallowedByPolicy) denied"
+    assert metadata["subscriptions"][SUB_C]["result"] == FAILED
+    assert "assign roles" in metadata["subscriptions"][SUB_C]["error"]
+    assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_every_assignment_failing_is_an_error():
+    def assign(targets, _sp):
+        return {s: AssignmentResult(FAILED, CUSTOM_ROLE_NAME, "denied") for s in targets}
+
+    flow = Flow({SUB_A: CAN_CREATE}, assign_result=assign)
+    with pytest.raises(NoSubscriptionGrantedError):
+        flow.run()
+
+    status, metadata = flow.final("assign")
+    assert status == Status.USER_ACTIONABLE_ERROR
+    assert metadata["subscriptions"][SUB_A]["error"] == "denied"
+    assert "done" not in flow.reported_steps()
+
+
+def test_unexpected_error_marks_step_failed():
+    flow = Flow({SUB_A: CAN_CREATE})
+    flow.ensure_custom_role.side_effect = RuntimeError("boom")
+    with pytest.raises(RuntimeError):
+        flow.run()
+    assert flow.final("role")[0] == Status.FAILED

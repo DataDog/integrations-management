@@ -1,0 +1,40 @@
+# Azure Agent Install Permissions
+
+Grants a Datadog app registration the Azure permissions Datadog needs to install, update and remove the Datadog Agent VM extension on virtual machines. Run it in Azure Cloud Shell as a user who can assign roles; the Datadog page generates the command.
+
+## What it does
+
+1. **`login`**: checks you're signed in and finds the app registration's service principal in your tenant.
+2. **`preflight`**: on each subscription, checks whether you can assign roles (`Microsoft.Authorization/roleAssignments/write`) and create custom roles (`Microsoft.Authorization/roleDefinitions/write`), and whether the app registration already has access.
+3. **`role`**: creates or updates the **Datadog Agent Installation** custom role, which allows only:
+   - `Microsoft.Compute/virtualMachines/extensions/write`, `.../extensions/delete`, `.../runCommand/action`
+   - `Microsoft.Compute/virtualMachines/read`, `.../extensions/read`, `.../instanceView/read`
+   - `Microsoft.Compute/locations/publishers/artifacttypes/types/versions/read`, `Microsoft.Compute/locations/operations/read`
+
+   Where you can assign roles but can't create them, it offers the built-in **Virtual Machine Contributor** role instead, after a warning that it grants much more (including deleting VMs). It's used only if you answer `y`.
+4. **`assign`**: assigns the role to the app registration on each subscription that doesn't have it yet.
+5. **`done`**: tells Datadog the grant finished.
+
+Progress for each step is reported to Datadog under `WORKFLOW_ID` (workflow type `azure-agent-install-permissions`). Running it again is safe: it only adds what's missing.
+
+## Usage
+
+```bash
+CLIENT_ID="app-registration-client-id" \
+SUBSCRIPTIONS="sub-id-1,sub-id-2" \
+DD_API_KEY="your-api-key" \
+DD_APP_KEY="your-app-key" \
+DD_SITE="datadoghq.com" \
+WORKFLOW_ID="uuid-from-datadog-ui" \
+python3 azure_agent_install_permissions.pyz
+```
+
+Download the `.pyz` and run it as above rather than piping it into `python3`, so the Virtual Machine Contributor prompt can read your answer.
+
+## Development
+
+```bash
+cd azure
+python -m pytest agent_install_permissions/tests
+bash agent_install_permissions/build.sh   # writes agent_install_permissions/dist/azure_agent_install_permissions.pyz
+```
