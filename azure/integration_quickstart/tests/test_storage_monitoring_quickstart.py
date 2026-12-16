@@ -11,9 +11,10 @@ from urllib.error import HTTPError
 
 from az_shared.errors import AccessError, RefreshTokenError
 from az_shared.script_status import Status
-from azure_integration_quickstart.storage_accounts import EventHub, StorageAccount
+from azure_integration_quickstart.storage_accounts import EventHub, StorageAccount, UnavailableStorageAccount
 from azure_integration_quickstart.storage_monitoring_quickstart import (
     get_access_log_event_hubs_by_region,
+    get_listing_notes,
     get_selected_storage_accounts,
     set_up_storage_accounts,
     was_workflow_disconnected,
@@ -150,3 +151,38 @@ class TestWasWorkflowDisconnected(TestCase):
         with patch(f"{MODULE}.dd_request", side_effect=not_found):
             self.assertFalse(was_workflow_disconnected("workflow-id"))
 
+
+
+def unavailable_account(name: str, details: str) -> UnavailableStorageAccount:
+    return UnavailableStorageAccount(name=name, resource_group="rg", region="eastus", reason="short", details=details)
+
+
+class TestGetListingNotes(TestCase):
+    def test_groups_accounts_by_reason(self):
+        files_details = "FileStorage accounts don't support Blob Inventory"
+        notes = get_listing_notes(
+            [ACCOUNT_A, replace(ACCOUNT_B, has_existing_inventory_policy=True)],
+            [
+                unavailable_account("files1", files_details),
+                unavailable_account("paused", "Its blob inventory policy is turned off"),
+                unavailable_account("files2", files_details),
+            ],
+        )
+        self.assertEqual(
+            notes,
+            [
+                f"Can't set up 2 storage accounts: {files_details}\n  files1, files2",
+                "Can't set up 1 storage account: Its blob inventory policy is turned off\n  paused",
+                "No blob inventory policy yet (setup creates one) for 1 storage account:\n  accounta",
+            ],
+        )
+
+    def test_caps_the_names_but_not_the_count(self):
+        many = [replace(ACCOUNT_A, name=f"account{index:02}") for index in range(25)]
+        (note,) = get_listing_notes(many, [])
+        self.assertIn("for 25 storage accounts:", note)
+        self.assertIn("account09, and 15 more (the onboarding page lists them all)", note)
+        self.assertNotIn("account10", note)
+
+    def test_nothing_to_say(self):
+        self.assertEqual(get_listing_notes([replace(ACCOUNT_A, has_existing_inventory_policy=True)], []), [])

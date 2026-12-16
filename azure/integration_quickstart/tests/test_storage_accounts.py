@@ -216,10 +216,19 @@ class TestListStorageAccounts(DDTestCase):
 
         self.assertEqual([account.name for account in storage_accounts], ["accounta", "premiumblock"])
         reasons = {account.name: account.reason for account in unavailable}
-        self.assertEqual(reasons["files"], "FileStorage accounts don't support Blob Inventory")
-        self.assertEqual(reasons["premiumpage"], "Premium page blob accounts don't support Blob Inventory")
-        self.assertIn("Couldn't read this storage account", reasons["unreadable"])
-        self.assertIn("inventory policy is turned off", reasons["paused"])
+        self.assertEqual(
+            reasons,
+            {
+                "files": "FileStorage not supported",
+                "premiumpage": "Premium page blobs not supported",
+                "unreadable": "Couldn't read account",
+                "paused": "Inventory policy is off in Azure",
+            },
+        )
+        details = {account.name: account.details for account in unavailable}
+        self.assertEqual(details["files"], "FileStorage accounts don't support Blob Inventory")
+        self.assertIn("Couldn't read this storage account", details["unreadable"])
+        self.assertIn("inventory policy is turned off", details["paused"])
         self.assertEqual(
             unavailable[0].to_datadog_payload(),
             {"name": "files", "resource_group": "rg", "region": "eastus", "reason": reasons["files"]},

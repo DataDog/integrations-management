@@ -29,6 +29,7 @@ from azure_integration_quickstart.storage_accounts import (
     RUN_ENDING_ERRORS,
     EventHub,
     StorageAccount,
+    UnavailableStorageAccount,
     ensure_insights_provider_registered,
     get_app_registration_principal_id,
     list_event_hubs,
@@ -43,6 +44,9 @@ from azure_integration_quickstart.user_selections import (
 from azure_integration_quickstart.util import dd_request
 
 SETUP_STEP_ID = "setup"
+# Names printed per shell note: a subscription can have hundreds of storage
+# accounts, and the onboarding page lists them all.
+MAX_PRINTED_STORAGE_ACCOUNT_NAMES = 10
 STORAGE_MONITORING_ENVIRONMENT_VARS = ("AZURE_SUBSCRIPTION_ID", "DATADOG_APP_REGISTRATION_CLIENT_ID")
 
 
@@ -72,6 +76,40 @@ def get_selected_storage_accounts(
     if unknown_names := [name for name in selected_names if name not in storage_accounts_by_name]:
         raise RuntimeError(f"Selected storage accounts were not listed by this script: {', '.join(unknown_names)}")
     return [storage_accounts_by_name[name] for name in selected_names]
+
+
+def format_storage_account_names(names: Sequence[str]) -> str:
+    """An indented line of names, cut after MAX_PRINTED_STORAGE_ACCOUNT_NAMES."""
+    shown_names = ", ".join(names[:MAX_PRINTED_STORAGE_ACCOUNT_NAMES])
+    hidden_count = len(names) - MAX_PRINTED_STORAGE_ACCOUNT_NAMES
+    if hidden_count > 0:
+        shown_names += f", and {hidden_count} more (the onboarding page lists them all)"
+    return f"  {shown_names}"
+
+
+def count_storage_accounts(count: int) -> str:
+    return f"{count} storage account{'' if count == 1 else 's'}"
+
+
+def get_listing_notes(
+    storage_accounts: Sequence[StorageAccount], unavailable_storage_accounts: Sequence[UnavailableStorageAccount]
+) -> list[str]:
+    """Shell notes about the listing, one per reason, so many accounts don't print many lines."""
+    names_by_details: dict[str, list[str]] = {}
+    for unavailable_storage_account in unavailable_storage_accounts:
+        names_by_details.setdefault(unavailable_storage_account.details, []).append(unavailable_storage_account.name)
+    notes = [
+        f"Can't set up {count_storage_accounts(len(names))}: {details}\n{format_storage_account_names(names)}"
+        for details, names in names_by_details.items()
+    ]
+    if names_without_policy := [
+        account.name for account in storage_accounts if not account.has_existing_inventory_policy
+    ]:
+        notes.append(
+            f"No blob inventory policy yet (setup creates one) for {count_storage_accounts(len(names_without_policy))}:"
+            f"\n{format_storage_account_names(names_without_policy)}"
+        )
+    return notes
 
 
 def get_access_log_event_hubs_by_region(
@@ -178,12 +216,8 @@ def main():
         # Lets the UI tell "couldn't list" from "none in this region".
         step_metadata["can_list_event_hubs"] = can_list_event_hubs
     # Printed after the step: the step's spinner shares the line while it runs.
-    for unavailable_storage_account in unavailable_storage_accounts:
-        print(f"Can't set up {unavailable_storage_account.name}: {unavailable_storage_account.reason}")
-    if names_without_policy := [
-        account.name for account in storage_accounts if not account.has_existing_inventory_policy
-    ]:
-        print(f"No blob inventory policy yet (setup creates one): {', '.join(names_without_policy)}")
+    for note in get_listing_notes(storage_accounts, unavailable_storage_accounts):
+        print(note)
     if not can_list_event_hubs:
         print("Couldn't list Event Hubs, so access logs can't be turned on from this session.")
 

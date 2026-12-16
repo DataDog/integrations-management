@@ -132,7 +132,9 @@ class UnavailableStorageAccount:
     name: str
     resource_group: str
     region: str
+    # A few words for the Datadog table; details is the full explanation for the shell.
     reason: str
+    details: str
 
     def to_datadog_payload(self) -> dict[str, Any]:
         """The storage account as the Datadog UI reads it."""
@@ -226,16 +228,16 @@ def _is_last_access_tracking_enabled(subscription_id: str, name: str, resource_g
     return is_enabled is True
 
 
-def get_unsupported_reason(raw_storage_account: dict[str, Any]) -> Optional[str]:
-    """Why Blob Inventory can't run on this kind of storage account, if it can't."""
+def get_unsupported_reason(raw_storage_account: dict[str, Any]) -> Optional[tuple[str, str]]:
+    """Why Blob Inventory can't run on this kind of storage account, if it can't: (reason, details)."""
     kind = raw_storage_account["kind"]
     if kind.lower() not in INVENTORY_SUPPORTED_ACCOUNT_KINDS:
-        return f"{kind} accounts don't support Blob Inventory"
+        return f"{kind} not supported", f"{kind} accounts don't support Blob Inventory"
     # Premium general-purpose accounts only hold page blobs. Premium
     # BlockBlobStorage accounts do support Blob Inventory.
     is_premium = (raw_storage_account.get("sku") or {}).get("tier") == "Premium"
     if kind.lower() == "storagev2" and is_premium:
-        return "Premium page blob accounts don't support Blob Inventory"
+        return "Premium page blobs not supported", "Premium page blob accounts don't support Blob Inventory"
     return None
 
 
@@ -246,11 +248,13 @@ def _describe_storage_account(
     resource_group = raw_storage_account["resourceGroup"]
     region = normalize_region(raw_storage_account["primaryLocation"])
 
-    def unavailable(reason: str) -> UnavailableStorageAccount:
-        return UnavailableStorageAccount(name=name, resource_group=resource_group, region=region, reason=reason)
+    def unavailable(reason: str, details: str) -> UnavailableStorageAccount:
+        return UnavailableStorageAccount(
+            name=name, resource_group=resource_group, region=region, reason=reason, details=details
+        )
 
     if unsupported_reason := get_unsupported_reason(raw_storage_account):
-        return unavailable(unsupported_reason)
+        return unavailable(*unsupported_reason)
     # One account the user can't read (no role, a lock, deleted meanwhile)
     # must not stop them from setting up the others.
     try:
@@ -259,9 +263,9 @@ def _describe_storage_account(
     except RUN_ENDING_ERRORS:
         raise
     except Exception as e:
-        return unavailable(f"Couldn't read this storage account: {summarize_error(e)}")
+        return unavailable("Couldn't read account", f"Couldn't read this storage account: {summarize_error(e)}")
     if is_inventory_policy_disabled(inventory_policy):
-        return unavailable(DISABLED_INVENTORY_POLICY_MESSAGE)
+        return unavailable("Inventory policy is off in Azure", DISABLED_INVENTORY_POLICY_MESSAGE)
     return StorageAccount(
         name=name,
         resource_group=resource_group,
