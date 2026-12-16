@@ -31,3 +31,5 @@ class DataflowConfiguration:
     num_workers: int = 1
     parallelism: int = 1
     batch_size: int = 100
+    network: Optional[str] = None
+    subnetwork: Optional[str] = None
