@@ -40,16 +40,9 @@ param storageAccountRetentionDays int = 1
 @maxLength(32)
 param datadogApiKey string
 
-@allowed([
-  'datadoghq.com'
-  'datadoghq.eu'
-  'ap1.datadoghq.com'
-  'ap2.datadoghq.com'
-  'uk1.datadoghq.com'
-  'us3.datadoghq.com'
-  'us5.datadoghq.com'
-  'ddog-gov.com'
-])
+@description('Datadog site hostname, e.g. datadoghq.com, datadoghq.eu, us3.datadoghq.com. Any site is accepted.')
+@minLength(1)
+@maxLength(253)
 param datadogSite string = 'datadoghq.com'
 
 @description('Enable Virtual Network integration: deploys the Container App Environment into a virtual network and disables public access on the storage account (using a private endpoint instead).')

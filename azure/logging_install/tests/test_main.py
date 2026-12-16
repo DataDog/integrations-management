@@ -80,6 +80,56 @@ class TestMain(TestCase):
         self.assertEqual(args.datadog_api_key, DATADOG_API_KEY)
         self.assertEqual(args.datadog_site, DATADOG_SITE)
 
+    def _parse_with_site(self, site: str):
+        test_args = [
+            "script.py",
+            "--control-plane-region",
+            CONTROL_PLANE_REGION,
+            "--control-plane-subscription",
+            CONTROL_PLANE_SUBSCRIPTION_ID,
+            "--control-plane-resource-group",
+            CONTROL_PLANE_RESOURCE_GROUP,
+            "--monitored-subscriptions",
+            MONITORED_SUBSCRIPTIONS,
+            "--datadog-api-key",
+            DATADOG_API_KEY,
+            "--datadog-site",
+            site,
+        ]
+        with mock_patch("sys.argv", test_args):
+            return main.parse_arguments()
+
+    def test_parse_arguments_accepts_any_site_hostname(self):
+        """Any hostname-shaped site is accepted, including sites not known when this code was written"""
+        for site in [
+            "datadoghq.com",
+            "datadoghq.eu",
+            "us3.datadoghq.com",
+            "uk1.datadoghq.com",
+            "ddog-gov.com",
+            "datad0g.com",
+            "xx9.datadoghq.com",
+        ]:
+            with self.subTest(site=site):
+                self.assertEqual(self._parse_with_site(site).datadog_site, site)
+
+    def test_parse_arguments_strips_site_whitespace(self):
+        self.assertEqual(self._parse_with_site("  datadoghq.eu ").datadog_site, "datadoghq.eu")
+
+    def test_parse_arguments_rejects_malformed_site(self):
+        for site in [
+            "",
+            "https://datadoghq.com",
+            "datadoghq.com/",
+            "datadoghq",
+            "api.datadoghq.com/api/v1",
+            "-bad.datadoghq.com",
+            "datadoghq..com",
+            "datadog hq.com",
+        ]:
+            with self.subTest(site=site), self.assertRaises(SystemExit):
+                self._parse_with_site(site)
+
     def test_parse_arguments_with_optional_params(self):
         """Test parsing arguments with optional parameters"""
         test_args = [

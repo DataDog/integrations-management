@@ -8,6 +8,11 @@ from typing import Final
 IMAGE_REGISTRY_URL = "datadoghq.azurecr.io"
 LFO_PUBLIC_STORAGE_ACCOUNT_URL = "https://ddazurelfo.blob.core.windows.net"
 
+# Shape check for a Datadog site hostname (e.g. datadoghq.com, us3.datadoghq.com). Any site is accepted;
+# whether it is a real Datadog site is checked later by validating the API key against it.
+# Keep in sync with the datadogSite regex in bicep/createUiDefinition.json and bicep/manualForwarderUiDefinition.json.
+DATADOG_SITE_PATTERN: Final = r"^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$"
+
 CONTROL_PLANE_CACHE = "control-plane-cache"
 INITIAL_DEPLOY_IDENTITY_NAME = "runInitialDeployIdentity"
 STORAGE_ACCOUNT_KEY_FULL_PERMISSIONS = "FULL"

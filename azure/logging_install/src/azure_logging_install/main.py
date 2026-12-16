@@ -4,12 +4,14 @@
 
 import argparse
 import logging
+import re
 from logging import basicConfig
 
 from az_shared.errors import InputParamValidationError
 from az_shared.logs import log, log_header
 
 from .az_cmd import set_subscription
+from .constants import DATADOG_SITE_PATTERN
 from .configuration import Configuration, ControlPlaneType, ControlPlane, generate_control_plane_id
 from .deploy import deploy_control_plane, run_initial_deploy
 from .existing_lfo import update_existing_lfo
@@ -18,6 +20,17 @@ from .role_setup import grant_permissions
 from .validation import check_fresh_install, validate_az_cli, validate_singleton_lfo, validate_user_parameters
 
 SKIP_SINGLETON_CHECK = False
+
+
+def datadog_site(value: str) -> str:
+    """argparse type for --datadog-site: accepts any hostname-shaped value so new Datadog sites work without a code change."""
+    site = value.strip()
+    if not re.fullmatch(DATADOG_SITE_PATTERN, site):
+        raise argparse.ArgumentTypeError(
+            f"invalid Datadog site '{value}': expected a hostname such as datadoghq.com or us3.datadoghq.com "
+            "(no scheme, path, or trailing slash)"
+        )
+    return site
 
 
 def parse_arguments():
@@ -60,19 +73,9 @@ def parse_arguments():
 
     parser.add_argument(
         "--datadog-site",
-        type=str,
-        choices=[
-            "datadoghq.com",
-            "datadoghq.eu",
-            "ap1.datadoghq.com",
-            "ap2.datadoghq.com",
-            "uk1.datadoghq.com",
-            "us3.datadoghq.com",
-            "us5.datadoghq.com",
-            "ddog-gov.com",
-        ],
+        type=datadog_site,
         default="datadoghq.com",
-        help="Datadog site (default: datadoghq.com)",
+        help="Datadog site, e.g. datadoghq.com, datadoghq.eu, us3.datadoghq.com (default: datadoghq.com)",
     )
 
     # Optional parameters
