@@ -113,6 +113,8 @@ class NoSubscriptionGrantedError(UserActionRequiredError):
 MAX_REASON_LENGTH = 300
 _JSON_ERROR = re.compile(r'"code"\s*:\s*"(\w+)"\s*,\s*"message"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _CLI_ERROR = re.compile(r"\((\w+)\)\s*([^\n]*)")
+# Azure CLI rejects a subscription it doesn't know before calling Azure, so there's no error code.
+_CLI_SUBSCRIPTION_NOT_FOUND = re.compile(r"Subscription '[^']*' not found")
 _KNOWN_REASONS = {
     "SubscriptionNotFound": "not visible to you in this tenant",
     "InvalidSubscriptionId": "not visible to you in this tenant",
@@ -140,6 +142,8 @@ def describe_error(e: BaseException, denied: str = "you don't have permission to
     if isinstance(e, RateLimitExceededError):
         return "Azure is throttling requests; try again in a few minutes"
     text = _azure_error_text(e)
+    if _CLI_SUBSCRIPTION_NOT_FOUND.search(text):
+        return _KNOWN_REASONS["SubscriptionNotFound"]
     match = _JSON_ERROR.search(text) or _CLI_ERROR.search(text)
     code = match.group(1) if match else None
     if code in _KNOWN_REASONS:

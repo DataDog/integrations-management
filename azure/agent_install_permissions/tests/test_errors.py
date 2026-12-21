@@ -31,8 +31,12 @@ def _from_cli(stderr: str, error_type: type = RuntimeError) -> Exception:
         ("ERROR: (RequestDisallowedByPolicy) Resource was disallowed by policy.", "blocked by an Azure Policy assignment"),
         ("ERROR: (Weird) Something odd happened.\nCode: Weird", "Weird: Something odd happened"),
         ("ERROR: something without a code\nmore", "something without a code"),
+        (
+            "ERROR: Subscription '5415d8b3-ad95-4999-8943-abb514760691' not found. Check the spelling and casing and try again.",
+            "not visible to you in this tenant",
+        ),
     ],
-    ids=["known-json", "known-cli", "unknown-code", "no-code"],
+    ids=["known-json", "known-cli", "unknown-code", "no-code", "cli-subscription-not-found"],
 )
 def test_describe_error(stderr, expected):
     assert describe_error(_from_cli(stderr)) == expected
