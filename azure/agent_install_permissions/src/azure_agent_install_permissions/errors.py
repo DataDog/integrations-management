@@ -81,11 +81,16 @@ class NoUsableSubscriptionError(UserActionRequiredError):
 
 
 class FallbackDeclinedError(UserActionRequiredError):
-    def __init__(self, subscriptions: list[str]):
+    def __init__(self, subscriptions: list[str], no_terminal: bool = False):
+        declined = (
+            f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME} instead"
+            if no_terminal
+            else f"you chose not to use {FALLBACK_ROLE_NAME} instead"
+        )
         super().__init__(
             f"{FALLBACK_ROLE_NAME} declined",
-            f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and you chose not to "
-            f"use {FALLBACK_ROLE_NAME} instead. {ADMIN_HINT}",
+            f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and {declined}. "
+            f"{ADMIN_HINT}",
         )
 
 

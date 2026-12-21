@@ -44,6 +44,9 @@ from .reporter import Reporter, Step
 from .role import confirm_fallback, ensure_custom_role
 
 DECLINED_REASON = f"you can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
+NO_TERMINAL_REASON = (
+    f"you can't create custom roles here and there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
+)
 NO_ASSIGN_REASON = f"you don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
 HTTP_TIMEOUT_SECONDS = 10
 KEYS_UNVERIFIED_WARNING = "Couldn't verify your Datadog keys, so the Datadog page may not show progress. Setup continues."
@@ -52,7 +55,7 @@ KEYS_UNVERIFIED_WARNING = "Couldn't verify your Datadog keys, so the Datadog pag
 def run(
     config: Config,
     reporter: Reporter,
-    confirm: Callable[[list[str]], bool] = confirm_fallback,
+    confirm: Callable[[list[str]], Optional[bool]] = confirm_fallback,
 ) -> dict[str, AssignmentResult]:
     with reporter.step(Step.LOGIN) as outcome:
         tenant_id = check_tenant(config.tenant_id)
@@ -119,7 +122,9 @@ def run(
             role_failures = {s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in custom_subs}
             custom_subs = []
 
-        fallback_accepted = bool(fallback_subs) and confirm(fallback_subs)
+        answer = confirm(fallback_subs) if fallback_subs else False
+        fallback_accepted = answer is True
+        no_terminal = answer is None
         if fallback_accepted:
             outcome.metadata["fallback_role"] = {
                 "name": FALLBACK_ROLE_NAME,
@@ -132,7 +137,7 @@ def run(
                 if isinstance(role_error, CustomRoleNameConflictError):
                     raise role_error
                 raise RoleSetupError(_role_failure_reason(role_error)) from role_error
-            raise FallbackDeclinedError(fallback_subs)
+            raise FallbackDeclinedError(fallback_subs, no_terminal)
         warnings = []
         if role_error:
             warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {_role_failure_reason(role_error)}.")
@@ -142,9 +147,13 @@ def run(
                 "It grants more than Datadog needs."
             )
         elif fallback_subs:
+            declined = (
+                f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
+                if no_terminal
+                else f"chose not to use {FALLBACK_ROLE_NAME}"
+            )
             warnings.append(
-                f"You can't create custom roles and chose not to use {FALLBACK_ROLE_NAME} on "
-                f"{len(fallback_subs)} subscription(s). {ADMIN_HINT}"
+                f"You can't create custom roles and {declined} on {len(fallback_subs)} subscription(s). {ADMIN_HINT}"
             )
         if warnings:
             outcome.status = Status.WARN
@@ -164,7 +173,14 @@ def run(
             targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
         assigned = assign_roles(targets, sp.object_id)
         results = {
-            sub: _result_for(sub, access[sub], assigned.get(sub), role_failures.get(sub)) for sub in config.subscriptions
+            sub: _result_for(
+                sub,
+                access[sub],
+                assigned.get(sub),
+                role_failures.get(sub),
+                NO_TERMINAL_REASON if no_terminal else DECLINED_REASON,
+            )
+            for sub in config.subscriptions
         }
         outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
         _print_results(reporter, results)
@@ -183,7 +199,11 @@ def run(
 
 
 def _result_for(
-    sub: str, access: SubscriptionAccess, assigned: Optional[AssignmentResult], role_failure: Optional[str] = None
+    sub: str,
+    access: SubscriptionAccess,
+    assigned: Optional[AssignmentResult],
+    role_failure: Optional[str] = None,
+    declined_reason: str = DECLINED_REASON,
 ) -> AssignmentResult:
     if assigned:
         return assigned
@@ -195,7 +215,7 @@ def _result_for(
         return AssignmentResult(FAILED, CUSTOM_ROLE_NAME, role_failure)
     if not access.can_assign_roles:
         return AssignmentResult(FAILED, None, NO_ASSIGN_REASON)
-    return AssignmentResult(FAILED, None, DECLINED_REASON)
+    return AssignmentResult(FAILED, None, declined_reason)
 
 
 def _role_failure_reason(e: Exception) -> str:

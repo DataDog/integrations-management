@@ -449,3 +449,25 @@ def test_no_subscriptions_is_reported_on_preflight():
         "Then generate a new command in Datadog and run it."
     )
     assert "role" not in flow.reported_steps()
+
+
+def test_no_terminal_says_so_instead_of_a_choice():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_ONLY_ASSIGN}, confirm=None)
+    results = flow.run()
+
+    assert results[SUB_B].error == (
+        f"you can't create custom roles here and there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
+    )
+    assert flow.final("role")[0] == Status.WARN
+    assert f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}" in flow.message("role")
+    assert "chose" not in flow.message("role")
+
+
+def test_no_terminal_with_nothing_else_stops():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=None)
+    with pytest.raises(FallbackDeclinedError):
+        flow.run()
+
+    message = flow.message("role")
+    assert f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME} instead" in message
+    assert "chose" not in message

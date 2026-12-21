@@ -192,7 +192,7 @@ def test_role_slow_to_appear_only_warns(_find, _execute, _wait, capsys):
 
 @pytest.mark.parametrize(
     "answer, expected",
-    [("y", True), ("YES\n", True), ("", False), ("n", False), ("sure", False), (None, False)],
+    [("y", True), ("YES\n", True), ("", False), ("n", False), ("sure", False), (None, None)],
 )
 def test_confirm_fallback(answer, expected, capsys):
     prompts = []

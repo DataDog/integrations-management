@@ -177,8 +177,10 @@ def _read_answer(prompt: str) -> Optional[str]:
         return None
 
 
-def confirm_fallback(subscriptions: list[str], read_answer: Callable[[str], Optional[str]] = _read_answer) -> bool:
-    """Ask before using Virtual Machine Contributor. Only an explicit yes counts."""
+def confirm_fallback(
+    subscriptions: list[str], read_answer: Callable[[str], Optional[str]] = _read_answer
+) -> Optional[bool]:
+    """Ask before using Virtual Machine Contributor. Only an explicit yes counts. None if there was no terminal."""
     print()
     print(f"    ⚠ You can't create the {CUSTOM_ROLE_NAME} custom role on:")
     for s in subscriptions:
@@ -188,5 +190,5 @@ def confirm_fallback(subscriptions: list[str], read_answer: Callable[[str], Opti
     answer = read_answer(f"      Use {FALLBACK_ROLE_NAME} on these subscriptions? [y/N] ")
     if answer is None:
         print(f"\n    ℹ No terminal to confirm with, so {FALLBACK_ROLE_NAME} won't be used.")
-        return False
+        return None
     return answer.strip().lower() in ("y", "yes")
