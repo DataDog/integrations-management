@@ -11,9 +11,10 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from az_shared.errors import AccessError, InputParamValidationError
+from az_shared.errors import AccessError
 from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
+from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
 from azure_agent_install_permissions.config import Config
 from azure_agent_install_permissions.constants import (
@@ -29,7 +30,13 @@ from azure_agent_install_permissions.errors import (
     RoleSetupError,
     RoleWriteDeniedError,
 )
-from azure_agent_install_permissions.main import HTTP_TIMEOUT_SECONDS, _validate_datadog_keys, main, run
+from azure_agent_install_permissions.main import (
+    HTTP_TIMEOUT_SECONDS,
+    KEYS_UNVERIFIED_WARNING,
+    _check_datadog_keys,
+    main,
+    run,
+)
 from azure_agent_install_permissions.preflight import ServicePrincipal, SubscriptionAccess
 from azure_agent_install_permissions.reporter import Reporter
 from azure_agent_install_permissions.role import CustomRoleResult
@@ -325,22 +332,24 @@ def test_role_failure_still_finishes_when_another_subscription_has_access():
     assert flow.final("done")[0] == Status.FINISHED
 
 
+_ENV = {
+    "CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+    "TENANT_ID": "44444444-4444-4444-4444-444444444444",
+    "SUBSCRIPTIONS": SUB_A,
+    "DD_API_KEY": " api ",
+    "DD_APP_KEY": "app",
+    "DD_SITE": " datadoghq.eu\n",
+    "WORKFLOW_ID": "wf",
+}
+
+
 def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):
-    env = {
-        "CLIENT_ID": "33333333-3333-3333-3333-333333333333",
-        "TENANT_ID": "44444444-4444-4444-4444-444444444444",
-        "SUBSCRIPTIONS": SUB_A,
-        "DD_API_KEY": " api ",
-        "DD_APP_KEY": "app",
-        "DD_SITE": " datadoghq.eu\n",
-        "WORKFLOW_ID": "wf",
-    }
-    for name, value in env.items():
+    for name, value in _ENV.items():
         monkeypatch.setenv(name, value)
     previous = socket.getdefaulttimeout()
     try:
         with (
-            patch(f"{MODULE}._validate_datadog_keys"),
+            patch(f"{MODULE}._check_datadog_keys"),
             patch(f"{MODULE}.run", return_value={}),
             patch(f"{MODULE}._print_summary"),
         ):
@@ -354,11 +363,43 @@ def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):
 
 
 @pytest.mark.parametrize("failing", ["validate_api_key", "validate_app_key"])
-def test_unreachable_datadog_is_an_input_error(failing):
+@pytest.mark.parametrize("error", [TimeoutError("timed out"), InvalidAPIKeyError("datadoghq.com"), InvalidAppKeyError()])
+def test_unverified_datadog_keys_only_warn(failing, error, capsys):
     with (
         patch(f"{MODULE}.validate_api_key"),
         patch(f"{MODULE}.validate_app_key"),
-        patch(f"{MODULE}.{failing}", side_effect=TimeoutError("timed out")),
+        patch(f"{MODULE}.{failing}", side_effect=error),
     ):
-        with pytest.raises(InputParamValidationError, match="Couldn't reach Datadog at api.datadoghq.com"):
-            _validate_datadog_keys(_config([SUB_A]))
+        _check_datadog_keys(_config([SUB_A]))
+    assert capsys.readouterr().err.strip() == f"⚠ {KEYS_UNVERIFIED_WARNING}"
+
+
+def test_main_runs_the_grant_when_datadog_keys_cant_be_verified(monkeypatch, capsys):
+    for name, value in _ENV.items():
+        monkeypatch.setenv(name, value)
+    previous = socket.getdefaulttimeout()
+    try:
+        with (
+            patch(f"{MODULE}.validate_api_key", side_effect=InvalidAPIKeyError("datadoghq.com")),
+            patch(f"{MODULE}.run", return_value={}) as run_,
+            patch(f"{MODULE}._print_summary"),
+        ):
+            main()
+    finally:
+        socket.setdefaulttimeout(previous)
+    run_.assert_called_once()
+    assert KEYS_UNVERIFIED_WARNING in capsys.readouterr().err
+
+
+def test_main_still_rejects_missing_settings(monkeypatch):
+    for name, value in _ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("CLIENT_ID")
+    previous = socket.getdefaulttimeout()
+    try:
+        with patch(f"{MODULE}.run") as run_, pytest.raises(SystemExit) as exit_:
+            main()
+    finally:
+        socket.setdefaulttimeout(previous)
+    assert exit_.value.code == 1
+    run_.assert_not_called()

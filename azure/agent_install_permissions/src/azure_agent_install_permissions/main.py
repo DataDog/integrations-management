@@ -16,7 +16,7 @@ from typing import Callable, Optional
 from az_shared.errors import InputParamValidationError, UserActionRequiredError
 from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
-from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError, validate_api_key, validate_app_key
+from common.datadog_validation import validate_api_key, validate_app_key
 
 from .assign import ALREADY_ASSIGNED, FAILED, AssignmentResult, AssignmentTarget, assign_roles
 from .config import Config, parse_config
@@ -44,6 +44,7 @@ from .role import confirm_fallback, ensure_custom_role
 DECLINED_REASON = f"you can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
 NO_ASSIGN_REASON = f"you don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
 HTTP_TIMEOUT_SECONDS = 10
+KEYS_UNVERIFIED_WARNING = "Couldn't verify your Datadog keys, so the Datadog page may not show progress. Setup continues."
 
 
 def run(
@@ -226,19 +227,13 @@ def _print_summary(results: dict[str, AssignmentResult]) -> None:
     print("=" * 60)
 
 
-def _validate_datadog_keys(config: Config) -> None:
+def _check_datadog_keys(config: Config) -> None:
+    """Warn when the Datadog keys can't be verified. Only progress reporting needs them, so the grant goes on."""
     try:
         validate_api_key(config.api_key, config.site)
-    except InvalidAPIKeyError:
-        raise InputParamValidationError(f"DD_API_KEY is not valid for DD_SITE {config.site}") from None
-    except OSError:
-        raise InputParamValidationError(f"Couldn't reach Datadog at api.{config.site}") from None
-    try:
         validate_app_key(config.api_key, config.app_key, config.site)
-    except InvalidAppKeyError:
-        raise InputParamValidationError("DD_APP_KEY is not valid") from None
-    except OSError:
-        raise InputParamValidationError(f"Couldn't reach Datadog at api.{config.site}") from None
+    except Exception:
+        print(f"⚠ {KEYS_UNVERIFIED_WARNING}", file=sys.stderr)
 
 
 def main() -> None:
@@ -251,10 +246,11 @@ def main() -> None:
         config = parse_config()
         # The shared status reporter reads these from the environment; use the trimmed values.
         os.environ.update(DD_SITE=config.site, DD_API_KEY=config.api_key, DD_APP_KEY=config.app_key)
-        _validate_datadog_keys(config)
     except InputParamValidationError as e:
         print(f"❌ {e.user_action_message}", file=sys.stderr)
         sys.exit(1)
+
+    _check_datadog_keys(config)
 
     try:
         results = run(config, Reporter(config.workflow_id))
