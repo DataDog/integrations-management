@@ -117,19 +117,17 @@ def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> 
 
 def wait_for_role_definition(
     subscriptions: list[str], sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
-) -> None:
-    """Wait until the role can be read at every subscription, since Azure applies role definitions asynchronously."""
+) -> list[str]:
+    """Wait until the role can be read at every subscription, since Azure applies role definitions asynchronously.
+
+    Returns the subscriptions where it still couldn't be read after the timeout.
+    """
     deadline = clock() + ROLE_READY_TIMEOUT_SECONDS
     pending = list(subscriptions)
     while True:
         pending = [s for s in pending if not get_role_definition(s)]
-        if not pending:
-            return
-        if clock() >= deadline:
-            raise TimeoutError(
-                f"The {CUSTOM_ROLE_NAME} role still isn't available on {', '.join(pending)} "
-                f"after {ROLE_READY_TIMEOUT_SECONDS} seconds"
-            )
+        if not pending or clock() >= deadline:
+            return pending
         sleep(ROLE_READY_POLL_SECONDS)
 
 
@@ -155,7 +153,10 @@ def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] 
 
     if result != "unchanged":
         _put_role_definition(subscriptions[0], scopes)
-        wait_for_role_definition(subscriptions, sleep=sleep)
+        pending = wait_for_role_definition(subscriptions, sleep=sleep)
+        if pending:
+            # Assigning retries while the role propagates, so a slow subscription can still succeed.
+            print(f"    ⚠ The {CUSTOM_ROLE_NAME} role isn't visible yet on {', '.join(pending)}. Trying to grant it anyway.")
 
     return CustomRoleResult(role_definition_id=CUSTOM_ROLE_ID, result=result)
 

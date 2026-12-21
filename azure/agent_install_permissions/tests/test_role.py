@@ -48,7 +48,7 @@ def _put_body(execute: MagicMock) -> dict:
     return json.loads(shlex.split(cmd[cmd.index("--body") + 1])[0])
 
 
-@patch(f"{MODULE}.wait_for_role_definition")
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
 @patch(f"{MODULE}.find_role_definition", return_value=None)
 def test_creates_role(_find, execute, wait):
@@ -67,7 +67,7 @@ def test_creates_role(_find, execute, wait):
     wait.assert_called_once()
 
 
-@patch(f"{MODULE}.wait_for_role_definition")
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
 @patch(f"{MODULE}.find_role_definition")
 def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
@@ -81,7 +81,7 @@ def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
     ]
 
 
-@patch(f"{MODULE}.wait_for_role_definition")
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
 @patch(f"{MODULE}.find_role_definition")
 def test_updates_role_with_outdated_actions(find, execute, _wait):
@@ -90,7 +90,7 @@ def test_updates_role_with_outdated_actions(find, execute, _wait):
     assert _put_body(execute)["properties"]["permissions"][0]["actions"] == CUSTOM_ROLE_ACTIONS
 
 
-@patch(f"{MODULE}.wait_for_role_definition")
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
 @patch(f"{MODULE}.find_role_definition")
 def test_unchanged_role_is_not_written(find, execute, wait):
@@ -118,7 +118,7 @@ def test_name_conflict(_find, _execute):
     ],
     ids=["role-name", "description", "data-actions", "not-data-actions", "not-actions"],
 )
-@patch(f"{MODULE}.wait_for_role_definition")
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
 @patch(f"{MODULE}.find_role_definition")
 def test_updates_role_with_any_drift(find, execute, _wait, drift):
@@ -175,11 +175,19 @@ def test_wait_for_role_definition_polls_until_ready(get_role_definition):
     assert sleep.call_count == 2
 
 
-@patch(f"{MODULE}.get_role_definition", return_value=None)
-def test_wait_for_role_definition_times_out(_get):
+@patch(f"{MODULE}.get_role_definition")
+def test_wait_for_role_definition_returns_what_is_still_missing_after_the_timeout(get_role_definition):
+    get_role_definition.side_effect = lambda sub: {"name": CUSTOM_ROLE_ID} if sub == SUB_A else None
     times = iter([0, 0, 1000])
-    with pytest.raises(TimeoutError):
-        wait_for_role_definition([SUB_A], sleep=MagicMock(), clock=lambda: next(times))
+    assert wait_for_role_definition([SUB_A, SUB_B], sleep=MagicMock(), clock=lambda: next(times)) == [SUB_B]
+
+
+@patch(f"{MODULE}.wait_for_role_definition", return_value=[SUB_B])
+@patch(f"{MODULE}.execute")
+@patch(f"{MODULE}.find_role_definition", return_value=None)
+def test_role_slow_to_appear_only_warns(_find, _execute, _wait, capsys):
+    assert ensure_custom_role([SUB_A, SUB_B]).result == "created"
+    assert f"isn't visible yet on {SUB_B}. Trying to grant it anyway." in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
