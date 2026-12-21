@@ -28,4 +28,11 @@ python -m zipapp integration_quickstart/dist/tmp \
   -m "azure_integration_quickstart.log_forwarding_quickstart:main"
 chmod +x integration_quickstart/dist/azure_log_forwarding_quickstart.pyz
 
+# Build storage monitoring quickstart executable
+python -m zipapp integration_quickstart/dist/tmp \
+  -o integration_quickstart/dist/azure_storage_monitoring_quickstart.pyz \
+  -p "/usr/bin/env python3" \
+  -m "azure_integration_quickstart.storage_monitoring_quickstart:main"
+chmod +x integration_quickstart/dist/azure_storage_monitoring_quickstart.pyz
+
 rm -r integration_quickstart/dist/tmp
