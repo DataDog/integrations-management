@@ -123,7 +123,7 @@ def run(
             reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
         if not custom_subs and not fallback_accepted and not already_assigned:
             if role_error:
-                if isinstance(role_error, UserActionRequiredError):
+                if isinstance(role_error, CustomRoleNameConflictError):
                     raise role_error
                 raise RoleSetupError(_role_failure_reason(role_error)) from role_error
             raise FallbackDeclinedError(fallback_subs)

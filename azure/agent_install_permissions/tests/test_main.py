@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from az_shared.errors import InputParamValidationError
+from az_shared.errors import AccessError, InputParamValidationError
 from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
@@ -251,6 +251,15 @@ def test_role_failure_with_nothing_else_stops():
         flow.run()
     assert flow.final("role")[0] == Status.USER_ACTIONABLE_ERROR
     flow.assign_roles.assert_not_called()
+
+
+def test_role_read_denied_is_reported_without_the_command():
+    flow = Flow({SUB_A: CAN_CREATE})
+    flow.ensure_custom_role.side_effect = AccessError("Insufficient permissions when executing 'az rest -u x'")
+    with pytest.raises(RoleSetupError) as e:
+        flow.run()
+    assert "az rest" not in e.value.user_action_message
+    assert "az rest" not in flow.message("role")
 
 
 def test_unexpected_error_marks_step_failed():
