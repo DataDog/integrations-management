@@ -144,7 +144,18 @@ def test_everything_already_assigned_needs_no_role_changes():
     flow.ensure_custom_role.assert_not_called()
     flow.confirm.assert_not_called()
     assert results[SUB_A].result == ALREADY_ASSIGNED
+    assert flow.final("role")[0] == Status.FINISHED
+    assert flow.message("role") == f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
     assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_nothing_to_change_where_the_user_can_grant_access():
+    flow = Flow({SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME), SUB_B: CANNOT_ASSIGN})
+    flow.run()
+
+    flow.ensure_custom_role.assert_not_called()
+    assert flow.final("role")[0] == Status.FINISHED
+    assert flow.message("role") == "No role changes needed: Datadog already has access everywhere you can grant it"
 
 
 def test_preflight_fails_when_user_cannot_assign_anywhere():
@@ -198,6 +209,11 @@ def test_fallback_declined_still_grants_custom_role_elsewhere():
     assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME}
     assert results[SUB_B].result == FAILED
     assert "chose not to use" in results[SUB_B].error
+    assert flow.final("role")[0] == Status.WARN
+    assert flow.message("role") == (
+        f"You can't create custom roles and chose not to use {FALLBACK_ROLE_NAME} on 1 subscription(s). "
+        "Ask an Owner or User Access Administrator on these subscriptions to run this command."
+    )
     assert flow.final("assign")[0] == Status.WARN
     assert flow.final("done")[0] == Status.FINISHED
 
@@ -304,9 +320,9 @@ def test_role_write_denied_offers_vm_contributor(answer, expected):
     flow.confirm.assert_called_once_with([SUB_A])
     assert results[SUB_A].result == expected
     assert results[SUB_B].result == ALREADY_ASSIGNED
+    assert flow.final("role")[0] == Status.WARN
     if answer:
         assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
-        assert flow.final("role")[0] == Status.WARN
     assert flow.final("done")[0] == Status.FINISHED
 
 

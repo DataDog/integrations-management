@@ -28,6 +28,7 @@ from .constants import (
     FALLBACK_ROLE_NAME,
 )
 from .errors import (
+    ADMIN_HINT,
     CustomRoleNameConflictError,
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
@@ -137,11 +138,20 @@ def run(
                 f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s): you can't create custom roles. "
                 "It grants more than Datadog needs."
             )
+        elif fallback_subs:
+            warnings.append(
+                f"You can't create custom roles and chose not to use {FALLBACK_ROLE_NAME} on "
+                f"{len(fallback_subs)} subscription(s). {ADMIN_HINT}"
+            )
         if warnings:
             outcome.status = Status.WARN
             outcome.message = " ".join(warnings)
-        else:
+        elif role_subs:
             outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
+        elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):
+            outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
+        else:
+            outcome.message = "No role changes needed: Datadog already has access everywhere you can grant it"
         if not needs_grant:
             reporter.success("Datadog already has access on every subscription it can be given access on")
 
