@@ -22,6 +22,25 @@ class ServicePrincipalNotFoundError(UserActionRequiredError):
         )
 
 
+class WrongTenantError(UserActionRequiredError):
+    def __init__(self, expected_tenant: str, signed_in_tenant: str):
+        super().__init__(
+            f"Signed in to tenant {signed_in_tenant}, expected {expected_tenant}",
+            f"You're signed in to Azure tenant {signed_in_tenant}, but the app registration is in {expected_tenant}. "
+            f"Run `az login --tenant {expected_tenant}` and run the command again.",
+        )
+
+
+class TenantNotFoundError(UserActionRequiredError):
+    def __init__(self, tenant: str, detail: str):
+        super().__init__(
+            f"Couldn't resolve tenant {tenant}: {detail}",
+            f"Azure doesn't recognize the tenant {tenant} configured for this app registration in Datadog. "
+            "Check the tenant in the Datadog Azure integration, or run `az login --tenant <tenant ID>` "
+            "on the right tenant and run the command again.",
+        )
+
+
 class NoUsableSubscriptionError(UserActionRequiredError):
     def __init__(self, subscriptions: list[str]):
         super().__init__(

@@ -12,11 +12,14 @@ from dataclasses import dataclass
 from az_shared.errors import InputParamValidationError
 
 GUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+# Datadog stores the tenant as entered: a GUID or a custom domain such as contoso.onmicrosoft.com.
+TENANT_PATTERN = re.compile(r"^[a-z0-9.-]+$")
 
 
 @dataclass(frozen=True)
 class Config:
     client_id: str
+    tenant_id: str
     subscriptions: list[str]
     api_key: str
     app_key: str
@@ -42,13 +45,17 @@ def parse_config(env: Mapping[str, str] = os.environ) -> Config:
     """
     values = {
         name: env.get(name, "").strip()
-        for name in ("CLIENT_ID", "SUBSCRIPTIONS", "DD_API_KEY", "DD_APP_KEY", "DD_SITE", "WORKFLOW_ID")
+        for name in ("CLIENT_ID", "TENANT_ID", "SUBSCRIPTIONS", "DD_API_KEY", "DD_APP_KEY", "DD_SITE", "WORKFLOW_ID")
     }
     errors = [f"{name} is required" for name, value in values.items() if not value]
 
     client_id = values["CLIENT_ID"].lower()
     if client_id and not GUID_PATTERN.match(client_id):
         errors.append(f"CLIENT_ID is not a valid ID: {values['CLIENT_ID']}")
+
+    tenant_id = values["TENANT_ID"].lower()
+    if tenant_id and not TENANT_PATTERN.match(tenant_id):
+        errors.append(f"TENANT_ID is not a valid tenant ID or domain: {values['TENANT_ID']}")
 
     subscriptions = parse_subscriptions(values["SUBSCRIPTIONS"])
     invalid = [s for s in subscriptions if not GUID_PATTERN.match(s)]
@@ -60,6 +67,7 @@ def parse_config(env: Mapping[str, str] = os.environ) -> Config:
 
     return Config(
         client_id=client_id,
+        tenant_id=tenant_id,
         subscriptions=subscriptions,
         api_key=values["DD_API_KEY"],
         app_key=values["DD_APP_KEY"],

@@ -5,13 +5,16 @@
 """Sign-in, service principal lookup and per-subscription permission checks."""
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
+from urllib.error import HTTPError
 
 from az_shared.auth import check_login
 from az_shared.errors import ResourceNotFoundError
 from az_shared.execute_cmd import execute_json
+from common.requests import request
 from common.shell import Cmd
 
 from .constants import (
@@ -24,10 +27,12 @@ from .constants import (
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
 )
-from .errors import ServicePrincipalNotFoundError
+from .errors import ServicePrincipalNotFoundError, TenantNotFoundError, WrongTenantError
 from .permissions import allows, get_permissions
 
 MAX_WORKERS = 10
+GUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+LOGIN_URL = "https://login.microsoftonline.com"
 
 
 @dataclass(frozen=True)
@@ -45,14 +50,40 @@ class SubscriptionAccess:
     error: Optional[str] = None
 
 
-def find_service_principal(client_id: str) -> ServicePrincipal:
-    """Check the user is signed in and find the app registration's service principal in their tenant.
+def resolve_tenant_id(tenant: str) -> str:
+    """Return the tenant GUID for a tenant GUID or custom domain.
+
+    A domain is resolved through Entra ID's public OpenID configuration, which needs no sign-in or Graph permission.
+
+    Raises:
+        TenantNotFoundError: If Entra ID doesn't know the domain.
+    """
+    tenant = tenant.lower()
+    if GUID_PATTERN.match(tenant):
+        return tenant
+    try:
+        body, _ = request("GET", f"{LOGIN_URL}/{tenant}/v2.0/.well-known/openid-configuration")
+    except HTTPError as e:
+        raise TenantNotFoundError(tenant, f"HTTP {e.code}") from e
+    issuer = json.loads(body).get("issuer", "")
+    tenant_id = issuer.removeprefix(f"{LOGIN_URL}/").split("/", 1)[0].lower()
+    if not GUID_PATTERN.match(tenant_id):
+        raise TenantNotFoundError(tenant, f"unexpected issuer {issuer!r}")
+    return tenant_id
+
+
+def find_service_principal(client_id: str, tenant: str) -> ServicePrincipal:
+    """Check the user is signed in to the app registration's tenant and find its service principal there.
 
     Raises:
         AzCliNotInstalledError, AzCliNotAuthenticatedError: If the user isn't signed in.
+        TenantNotFoundError: If the configured tenant domain can't be resolved.
+        WrongTenantError: If the user is signed in to another tenant.
         ServicePrincipalNotFoundError: If the service principal isn't in the signed-in tenant.
     """
-    tenant_id = json.loads(check_login())["tenantId"]
+    tenant_id = json.loads(check_login())["tenantId"].lower()
+    if resolve_tenant_id(tenant) != tenant_id:
+        raise WrongTenantError(tenant, tenant_id)
     try:
         sp = execute_json(
             Cmd(["az", "ad", "sp", "show"])

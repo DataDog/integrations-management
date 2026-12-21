@@ -38,7 +38,7 @@ def run(
     confirm: Callable[[list[str]], bool] = confirm_fallback,
 ) -> dict[str, AssignmentResult]:
     with reporter.step(Step.LOGIN):
-        sp = find_service_principal(config.client_id)
+        sp = find_service_principal(config.client_id, config.tenant_id)
         reporter.success(f"Signed in to tenant {sp.tenant_id}")
         reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
 

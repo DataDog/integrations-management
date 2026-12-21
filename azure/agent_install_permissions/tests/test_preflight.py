@@ -5,6 +5,7 @@
 import json
 import shlex
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 import pytest
 
@@ -14,7 +15,11 @@ from azure_agent_install_permissions.constants import (
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
 )
-from azure_agent_install_permissions.errors import ServicePrincipalNotFoundError
+from azure_agent_install_permissions.errors import (
+    ServicePrincipalNotFoundError,
+    TenantNotFoundError,
+    WrongTenantError,
+)
 from azure_agent_install_permissions.permissions import Permission
 from azure_agent_install_permissions.preflight import (
     ServicePrincipal,
@@ -23,10 +28,12 @@ from azure_agent_install_permissions.preflight import (
     check_subscriptions,
     find_service_principal,
     get_existing_role,
+    resolve_tenant_id,
 )
 
 MODULE = "azure_agent_install_permissions.preflight"
 SUB = "11111111-1111-1111-1111-111111111111"
+TENANT = "44444444-4444-4444-4444-444444444444"
 
 
 def _assignment(role_id: str, scope: str) -> dict:
@@ -38,21 +45,72 @@ def _assignment(role_id: str, scope: str) -> dict:
     }
 
 
+def _openid_issuer(tenant_id: str) -> tuple[str, int]:
+    return json.dumps({"issuer": f"https://login.microsoftonline.com/{tenant_id}/v2.0"}), 200
+
+
+@patch(f"{MODULE}.request")
+def test_resolve_tenant_id_keeps_a_guid(request):
+    assert resolve_tenant_id(TENANT.upper()) == TENANT
+    request.assert_not_called()
+
+
+@patch(f"{MODULE}.request", return_value=_openid_issuer(TENANT.upper()))
+def test_resolve_tenant_id_resolves_a_domain(request):
+    assert resolve_tenant_id("Contoso.onmicrosoft.com") == TENANT
+    assert request.call_args.args[1] == (
+        "https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0/.well-known/openid-configuration"
+    )
+
+
+@patch(f"{MODULE}.request", side_effect=HTTPError("url", 400, "Bad Request", None, None))
+def test_resolve_tenant_id_unknown_domain(_request):
+    with pytest.raises(TenantNotFoundError) as e:
+        resolve_tenant_id("nope.example.com")
+    assert "nope.example.com" in e.value.user_action_message
+
+
+@patch(f"{MODULE}.request", return_value=(json.dumps({"issuer": "https://elsewhere/"}), 200))
+def test_resolve_tenant_id_unexpected_issuer(_request):
+    with pytest.raises(TenantNotFoundError):
+        resolve_tenant_id("contoso.com")
+
+
+@pytest.mark.parametrize("configured", [TENANT, TENANT.upper()])
 @patch(f"{MODULE}.execute_json")
 @patch(f"{MODULE}.check_login")
-def test_find_service_principal(check_login, execute_json):
-    check_login.return_value = json.dumps({"tenantId": "tenant"})
+def test_find_service_principal(check_login, execute_json, configured):
+    check_login.return_value = json.dumps({"tenantId": TENANT})
     execute_json.return_value = {"id": "sp-object-id", "displayName": "Datadog"}
-    assert find_service_principal("client") == ServicePrincipal("sp-object-id", "Datadog", "tenant")
+    assert find_service_principal("client", configured) == ServicePrincipal("sp-object-id", "Datadog", TENANT)
+
+
+@patch(f"{MODULE}.request", return_value=_openid_issuer(TENANT))
+@patch(f"{MODULE}.execute_json")
+@patch(f"{MODULE}.check_login")
+def test_find_service_principal_with_a_tenant_domain(check_login, execute_json, _request):
+    check_login.return_value = json.dumps({"tenantId": TENANT})
+    execute_json.return_value = {"id": "sp-object-id", "displayName": "Datadog"}
+    assert find_service_principal("client", "contoso.onmicrosoft.com").tenant_id == TENANT
 
 
 @patch(f"{MODULE}.execute_json")
 @patch(f"{MODULE}.check_login")
-def test_find_service_principal_in_wrong_tenant(check_login, execute_json):
-    check_login.return_value = json.dumps({"tenantId": "tenant"})
+def test_find_service_principal_signed_in_to_another_tenant(check_login, execute_json):
+    check_login.return_value = json.dumps({"tenantId": "55555555-5555-5555-5555-555555555555"})
+    with pytest.raises(WrongTenantError) as e:
+        find_service_principal("client", TENANT)
+    assert f"az login --tenant {TENANT}" in e.value.user_action_message
+    execute_json.assert_not_called()
+
+
+@patch(f"{MODULE}.execute_json")
+@patch(f"{MODULE}.check_login")
+def test_find_service_principal_missing_from_the_tenant(check_login, execute_json):
+    check_login.return_value = json.dumps({"tenantId": TENANT})
     execute_json.side_effect = RuntimeError("Service principal 'client' doesn't exist")
     with pytest.raises(ServicePrincipalNotFoundError) as e:
-        find_service_principal("client")
+        find_service_principal("client", TENANT)
     assert "az login --tenant" in e.value.user_action_message
 
 

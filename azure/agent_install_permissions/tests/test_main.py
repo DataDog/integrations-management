@@ -38,7 +38,7 @@ CANNOT_ASSIGN = SubscriptionAccess(False, False, None)
 
 
 def _config(subscriptions):
-    return Config("client", subscriptions, "api", "app", "datadoghq.com", "wf")
+    return Config("client", "tenant", subscriptions, "api", "app", "datadoghq.com", "wf")
 
 
 class Flow:

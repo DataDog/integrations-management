@@ -4,7 +4,7 @@ Grants a Datadog app registration the Azure permissions Datadog needs to install
 
 ## What it does
 
-1. **`login`**: checks you're signed in and finds the app registration's service principal in your tenant.
+1. **`login`**: checks you're signed in to the app registration's tenant (`TENANT_ID`) and finds its service principal there.
 2. **`preflight`**: on each subscription, checks whether you can assign roles (`Microsoft.Authorization/roleAssignments/write`) and create custom roles (`Microsoft.Authorization/roleDefinitions/write`), and whether the app registration already has access.
 3. **`role`**: creates or updates the **Datadog Agent Installation** custom role, which allows only:
    - `Microsoft.Compute/virtualMachines/extensions/write`, `.../extensions/delete`, `.../runCommand/action`
@@ -21,6 +21,7 @@ Progress for each step is reported to Datadog under `WORKFLOW_ID` (workflow type
 
 ```bash
 CLIENT_ID="app-registration-client-id" \
+TENANT_ID="tenant-id-or-domain" \
 SUBSCRIPTIONS="sub-id-1,sub-id-2" \
 DD_API_KEY="your-api-key" \
 DD_APP_KEY="your-app-key" \
@@ -28,6 +29,8 @@ DD_SITE="datadoghq.com" \
 WORKFLOW_ID="uuid-from-datadog-ui" \
 python3 azure_agent_install_permissions.pyz
 ```
+
+`TENANT_ID` is the tenant stored for the app registration in Datadog: a tenant ID, or a custom domain such as `contoso.onmicrosoft.com`. `SUBSCRIPTIONS` is the list of subscriptions the Datadog Azure integration monitors for the app registration; the Datadog page passes it in, and the script never looks for subscriptions on its own. It grants access on each subscription it can and reports the rest as failed with the reason.
 
 Download the `.pyz` and run it as above rather than piping it into `python3`, so the Virtual Machine Contributor prompt can read your answer.
 
