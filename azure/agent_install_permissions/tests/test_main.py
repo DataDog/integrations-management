@@ -4,6 +4,7 @@
 
 """End-to-end flow of run(), with Azure calls replaced and the status API recorded."""
 
+import logging
 import os
 import socket
 from unittest.mock import MagicMock, patch
@@ -11,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from az_shared.errors import InputParamValidationError
+from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
 from azure_agent_install_permissions.config import Config
@@ -246,6 +248,7 @@ def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):
         assert socket.getdefaulttimeout() == HTTP_TIMEOUT_SECONDS
         assert os.environ["DD_SITE"] == "datadoghq.eu"
         assert os.environ["DD_API_KEY"] == "api"
+        assert any(isinstance(h, logging.NullHandler) for h in shared_log.handlers)
     finally:
         socket.setdefaulttimeout(previous)
 

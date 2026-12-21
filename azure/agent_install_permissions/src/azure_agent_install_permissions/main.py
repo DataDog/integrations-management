@@ -7,12 +7,14 @@
 Runs in Azure Cloud Shell as the signed-in user and reports progress to Datadog under WORKFLOW_ID.
 """
 
+import logging
 import os
 import socket
 import sys
 from typing import Callable, Optional
 
 from az_shared.errors import InputParamValidationError, UserActionRequiredError
+from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
 from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError, validate_api_key, validate_app_key
 
@@ -171,6 +173,9 @@ def _validate_datadog_keys(config: Config) -> None:
 def main() -> None:
     # The shared HTTP helpers set no timeout, so a hanging endpoint would otherwise hang the script.
     socket.setdefaulttimeout(HTTP_TIMEOUT_SECONDS)
+    # The shared az helper logs every failed command, including the expected 404 when probing for the role.
+    # Failures this script cares about are reported with a reason instead.
+    shared_log.addHandler(logging.NullHandler())
     try:
         config = parse_config()
         # The shared status reporter reads these from the environment; use the trimmed values.
