@@ -47,7 +47,8 @@ def parse_config(env: Mapping[str, str] = os.environ) -> Config:
         name: env.get(name, "").strip()
         for name in ("CLIENT_ID", "TENANT_ID", "SUBSCRIPTIONS", "DD_API_KEY", "DD_APP_KEY", "DD_SITE", "WORKFLOW_ID")
     }
-    errors = [f"{name} is required" for name, value in values.items() if not value]
+    # An empty subscription list is reported on the Datadog page by the preflight step instead.
+    errors = [f"{name} is required" for name, value in values.items() if not value and name != "SUBSCRIPTIONS"]
 
     client_id = values["CLIENT_ID"].lower()
     if client_id and not GUID_PATTERN.match(client_id):

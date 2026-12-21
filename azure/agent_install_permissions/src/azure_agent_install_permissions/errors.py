@@ -62,6 +62,15 @@ class TenantNotFoundError(UserActionRequiredError):
         )
 
 
+class NoSubscriptionsError(UserActionRequiredError):
+    def __init__(self):
+        super().__init__(
+            "No subscriptions to grant access on",
+            "Datadog didn't send any subscriptions for this app registration. "
+            "Then generate a new command in Datadog and run it.",
+        )
+
+
 class NoUsableSubscriptionError(UserActionRequiredError):
     def __init__(self, failures: dict[str, str], needs_admin: bool):
         hint = ADMIN_HINT if needs_admin else RETRY_HINT

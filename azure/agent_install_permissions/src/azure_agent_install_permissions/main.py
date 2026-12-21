@@ -32,6 +32,7 @@ from .errors import (
     CustomRoleNameConflictError,
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
+    NoSubscriptionsError,
     NoUsableSubscriptionError,
     RoleSetupError,
     RoleWriteDeniedError,
@@ -61,6 +62,8 @@ def run(
     with reporter.step(Step.PREFLIGHT) as outcome:
         sp = find_service_principal(config.client_id, tenant_id)
         reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
+        if not config.subscriptions:
+            raise NoSubscriptionsError()
         access = check_subscriptions(config.subscriptions, sp.object_id)
         outcome.metadata["subscriptions"] = {
             sub: {

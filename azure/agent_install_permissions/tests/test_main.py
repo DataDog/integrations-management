@@ -26,6 +26,7 @@ from azure_agent_install_permissions.constants import (
 from azure_agent_install_permissions.errors import (
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
+    NoSubscriptionsError,
     NoUsableSubscriptionError,
     RoleSetupError,
     RoleWriteDeniedError,
@@ -435,3 +436,16 @@ def test_app_registration_problems_are_reported_on_preflight():
     assert flow.final("login")[0] == Status.FINISHED
     assert flow.final("preflight")[0] == Status.USER_ACTIONABLE_ERROR
     assert "wasn't found" in flow.message("preflight")
+
+
+def test_no_subscriptions_is_reported_on_preflight():
+    flow = Flow({})
+    with pytest.raises(NoSubscriptionsError):
+        flow.run()
+
+    assert flow.final("preflight")[0] == Status.USER_ACTIONABLE_ERROR
+    assert flow.message("preflight") == (
+        "Datadog didn't send any subscriptions for this app registration. "
+        "Then generate a new command in Datadog and run it."
+    )
+    assert "role" not in flow.reported_steps()

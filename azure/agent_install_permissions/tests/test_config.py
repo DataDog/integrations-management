@@ -40,9 +40,9 @@ def test_parse_subscriptions_splits_dedupes_and_lowercases():
     assert parse_subscriptions(f" {SUB_A.upper()}, {SUB_B}\n{SUB_A} ") == [SUB_A, SUB_B]
 
 
-def test_missing_subscriptions_is_an_error():
-    with pytest.raises(InputParamValidationError, match="SUBSCRIPTIONS is required"):
-        parse_config(_env(SUBSCRIPTIONS=""))
+@pytest.mark.parametrize("value", ["", " , ", "\n"])
+def test_no_subscriptions_is_left_to_the_preflight_step(value):
+    assert parse_config(_env(SUBSCRIPTIONS=value)).subscriptions == []
 
 
 def test_reports_every_problem_at_once():
