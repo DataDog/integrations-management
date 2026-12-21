@@ -14,6 +14,8 @@ from typing import Any, Optional
 from urllib.error import URLError
 
 from az_shared.errors import UserActionRequiredError
+
+from .errors import TRY_AGAIN_HINT, describe_error
 from az_shared.script_status import Status, StatusReporter
 
 WORKFLOW_TYPE = "azure-agent-install-permissions"
@@ -43,6 +45,7 @@ class StepOutcome:
 
     metadata: dict[str, Any] = field(default_factory=dict)
     status: Status = Status.FINISHED
+    message: Optional[str] = None
 
 
 def _is_timeout(e: BaseException) -> bool:
@@ -75,7 +78,7 @@ class Reporter:
     def step(self, step: Step) -> Generator[StepOutcome, None, None]:
         self._step_number += 1
         print(f"\n[{self._step_number}/{len(STEP_TITLES)}] {STEP_TITLES[step]}...")
-        self._report(step, Status.IN_PROGRESS, f"{step.value}: {Status.IN_PROGRESS.value}")
+        self._report(step, Status.IN_PROGRESS, f"{STEP_TITLES[step]}...")
         outcome = StepOutcome()
         try:
             yield outcome
@@ -83,16 +86,16 @@ class Reporter:
             self._report(step, Status.USER_ACTIONABLE_ERROR, e.user_action_message, outcome.metadata)
             raise
         except KeyboardInterrupt:
-            self._report(step, Status.CANCELLED, f"{step.value}: cancelled", outcome.metadata)
+            self._report(step, Status.CANCELLED, f"Cancelled before finishing. {TRY_AGAIN_HINT}", outcome.metadata)
             raise
         except Exception as e:
-            self._report(step, Status.FAILED, f"{step.value}: {e}", outcome.metadata)
+            self._report(step, Status.FAILED, f"Something went wrong: {describe_error(e)}. {TRY_AGAIN_HINT}", outcome.metadata)
             raise
         else:
-            self._report(step, outcome.status, f"{step.value}: {outcome.status.value}", outcome.metadata)
+            self._report(step, outcome.status, outcome.message or f"{STEP_TITLES[step]}: done", outcome.metadata)
 
-    def done(self) -> None:
-        self._report(Step.DONE, Status.FINISHED, f"{Step.DONE.value}: {Status.FINISHED.value}")
+    def done(self, message: str) -> None:
+        self._report(Step.DONE, Status.FINISHED, message)
 
     @staticmethod
     def success(message: str) -> None:

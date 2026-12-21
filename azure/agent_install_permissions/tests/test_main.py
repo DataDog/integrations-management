@@ -71,6 +71,9 @@ class Flow:
         ):
             return run(_config(list(self.access)), self.reporter, confirm=self.confirm)
 
+    def message(self, step):
+        return [c[0][2] for c in self.status.report.call_args_list if c[0][0] == step][-1]
+
     def final(self, step):
         """The last (status, metadata) reported for a step."""
         calls = [c for c in self.status.report.call_args_list if c[0][0] == step]
@@ -103,6 +106,11 @@ def test_happy_path_grants_custom_role():
     )
     assert flow.final("done")[0] == Status.FINISHED
     assert [s for s in dict.fromkeys(flow.reported_steps())] == ["login", "preflight", "role", "assign", "done"]
+    assert flow.message("login") == "Signed in to Azure tenant tenant and found app registration Datadog"
+    assert flow.message("preflight") == "You can grant access on 2 of 2 subscriptions"
+    assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
+    assert flow.message("assign") == "Granted on 2 of 2 subscriptions."
+    assert flow.message("done") == "Datadog can install the Agent on VMs in 2 subscription(s)"
 
 
 def test_rerun_with_role_updated_reports_updated():
@@ -157,6 +165,11 @@ def test_fallback_accepted_grants_vm_contributor():
         "fallback_role": {"name": FALLBACK_ROLE_NAME, "role_definition_id": FALLBACK_ROLE_ID, "subscriptions": [SUB_A]}
     }
     assert results[SUB_A] == AssignmentResult(GRANTED, FALLBACK_ROLE_NAME)
+    assert flow.final("role")[0] == Status.WARN
+    assert flow.message("role") == (
+        f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s): you can't create custom roles. "
+        "It grants more than Datadog needs."
+    )
 
 
 def test_fallback_declined_with_nothing_else_stops():
@@ -206,6 +219,10 @@ def test_partial_failure_reports_warn_with_per_subscription_results():
     assert metadata["subscriptions"][SUB_B]["error"] == "(RequestDisallowedByPolicy) denied"
     assert metadata["subscriptions"][SUB_C]["result"] == FAILED
     assert "assign roles" in metadata["subscriptions"][SUB_C]["error"]
+    assert flow.message("assign") == (
+        f"Granted on 1 of 3 subscriptions. Couldn't grant on: {SUB_B} ((RequestDisallowedByPolicy) denied); "
+        f"{SUB_C} (you don't have permission to assign roles (Microsoft.Authorization/roleAssignments/write))."
+    )
     assert flow.final("done")[0] == Status.FINISHED
 
 
@@ -220,6 +237,10 @@ def test_every_assignment_failing_is_an_error():
     status, metadata = flow.final("assign")
     assert status == Status.USER_ACTIONABLE_ERROR
     assert metadata["subscriptions"][SUB_A]["error"] == "denied"
+    assert flow.message("assign") == (
+        f"Granted on 0 of 1 subscriptions. Couldn't grant on: {SUB_A} (denied). "
+        "Fix these reasons. Then generate a new command in Datadog and run it."
+    )
     assert "done" not in flow.reported_steps()
 
 

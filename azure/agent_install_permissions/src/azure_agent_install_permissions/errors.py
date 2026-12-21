@@ -9,15 +9,12 @@ from az_shared.errors import AccessError, RateLimitExceededError, UserActionRequ
 from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
 ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command."
-RETRY_HINT = "Fix the reasons above. Then generate a new command in Datadog and run it."
+RETRY_HINT = "Fix these reasons. Then generate a new command in Datadog and run it."
+TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 
 
 def format_failures(failures: dict[str, str]) -> str:
     return "; ".join(f"{sub} ({reason})" for sub, reason in failures.items())
-
-
-def _bullets(items: list[str]) -> str:
-    return "\n".join(f"  - {i}" for i in items)
 
 
 class ServicePrincipalNotFoundError(UserActionRequiredError):
@@ -25,7 +22,7 @@ class ServicePrincipalNotFoundError(UserActionRequiredError):
         super().__init__(
             f"Service principal for client ID {client_id} not found in tenant {tenant_id}",
             f"The app registration {client_id} wasn't found in the Azure tenant you're signed in to ({tenant_id}). "
-            "Sign in to the tenant that holds it with `az login --tenant <tenant ID>` and run the command again.",
+            "Sign in to the tenant that holds it with `az login --tenant <tenant ID>`. Then generate a new command in Datadog and run it.",
         )
 
 
@@ -42,7 +39,7 @@ class ServicePrincipalLookupError(UserActionRequiredError):
     def __init__(self, client_id: str, reason: str):
         super().__init__(
             f"Couldn't look up the service principal for client ID {client_id}: {reason}",
-            f"Couldn't look up the app registration {client_id} in Microsoft Entra ID: {reason}.",
+            f"Couldn't look up the app registration {client_id} in Microsoft Entra ID: {reason}. {TRY_AGAIN_HINT}",
         )
 
 
@@ -51,7 +48,7 @@ class WrongTenantError(UserActionRequiredError):
         super().__init__(
             f"Signed in to tenant {signed_in_tenant}, expected {expected_tenant}",
             f"You're signed in to Azure tenant {signed_in_tenant}, but the app registration is in {expected_tenant}. "
-            f"Run `az login --tenant {expected_tenant}` and run the command again.",
+            f"Run `az login --tenant {expected_tenant}`. Then generate a new command in Datadog and run it.",
         )
 
 
@@ -61,7 +58,7 @@ class TenantNotFoundError(UserActionRequiredError):
             f"Couldn't resolve tenant {tenant}: {detail}",
             f"Azure doesn't recognize the tenant {tenant} configured for this app registration in Datadog. "
             "Check the tenant in the Datadog Azure integration, or run `az login --tenant <tenant ID>` "
-            "on the right tenant and run the command again.",
+            "on the right tenant. Then generate a new command in Datadog and run it.",
         )
 
 
@@ -78,8 +75,8 @@ class FallbackDeclinedError(UserActionRequiredError):
     def __init__(self, subscriptions: list[str]):
         super().__init__(
             f"{FALLBACK_ROLE_NAME} declined",
-            f"You can't create the {CUSTOM_ROLE_NAME} custom role on these subscriptions, and you chose not to use "
-            f"{FALLBACK_ROLE_NAME} instead:\n{_bullets(subscriptions)}\n{ADMIN_HINT}",
+            f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and you chose not to "
+            f"use {FALLBACK_ROLE_NAME} instead. {ADMIN_HINT}",
         )
 
 
@@ -88,7 +85,7 @@ class CustomRoleNameConflictError(UserActionRequiredError):
         super().__init__(
             error_message,
             f"Another custom role named {CUSTOM_ROLE_NAME} already exists in this tenant. "
-            "Rename or delete it, then run the command again.",
+            "Rename or delete it. Then generate a new command in Datadog and run it.",
         )
 
 
@@ -96,8 +93,7 @@ class RoleSetupError(UserActionRequiredError):
     def __init__(self, reason: str):
         super().__init__(
             f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}",
-            f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}. "
-            "Generate a new command in Datadog and run it to try again.",
+            f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}. {TRY_AGAIN_HINT}",
         )
 
 
@@ -109,8 +105,8 @@ class NoSubscriptionGrantedError(UserActionRequiredError):
     def __init__(self, failures: dict[str, str]):
         super().__init__(
             "No subscription was granted access",
-            "Datadog couldn't be given access on any subscription:\n"
-            + _bullets([f"{sub}: {reason}" for sub, reason in failures.items()]),
+            f"Granted on 0 of {len(failures)} subscriptions. Couldn't grant on: {format_failures(failures)}. "
+            + RETRY_HINT,
         )
 
 

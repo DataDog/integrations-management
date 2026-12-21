@@ -35,6 +35,7 @@ from .errors import (
     RoleSetupError,
     RoleWriteDeniedError,
     describe_error,
+    format_failures,
 )
 from .preflight import SubscriptionAccess, check_subscriptions, find_service_principal
 from .reporter import Reporter, Step
@@ -50,10 +51,11 @@ def run(
     reporter: Reporter,
     confirm: Callable[[list[str]], bool] = confirm_fallback,
 ) -> dict[str, AssignmentResult]:
-    with reporter.step(Step.LOGIN):
+    with reporter.step(Step.LOGIN) as outcome:
         sp = find_service_principal(config.client_id, config.tenant_id)
         reporter.success(f"Signed in to tenant {sp.tenant_id}")
         reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
+        outcome.message = f"Signed in to Azure tenant {sp.tenant_id} and found app registration {sp.display_name}"
 
     with reporter.step(Step.PREFLIGHT) as outcome:
         access = check_subscriptions(config.subscriptions, sp.object_id)
@@ -70,6 +72,8 @@ def run(
             failures = {sub: _result_for(sub, a, None).error or "" for sub, a in access.items()}
             needs_admin = any(not a.error and not a.can_assign_roles for a in access.values())
             raise NoUsableSubscriptionError(failures, needs_admin)
+        usable = sum(1 for a in access.values() if a.existing_role or a.can_assign_roles)
+        outcome.message = f"You can grant access on {usable} of {len(access)} subscriptions"
 
     needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
     custom_subs = [s for s in needs_grant if access[s].can_create_roles]
@@ -123,8 +127,19 @@ def run(
                     raise role_error
                 raise RoleSetupError(_role_failure_reason(role_error)) from role_error
             raise FallbackDeclinedError(fallback_subs)
-        if role_error or fallback_accepted:
+        warnings = []
+        if role_error:
+            warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {_role_failure_reason(role_error)}.")
+        if fallback_accepted:
+            warnings.append(
+                f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s): you can't create custom roles. "
+                "It grants more than Datadog needs."
+            )
+        if warnings:
             outcome.status = Status.WARN
+            outcome.message = " ".join(warnings)
+        else:
+            outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
         if not needs_grant:
             reporter.success("Datadog already has access on every subscription it can be given access on")
 
@@ -142,10 +157,13 @@ def run(
         failures = {sub: r.error or "" for sub, r in results.items() if r.result == FAILED}
         if len(failures) == len(results):
             raise NoSubscriptionGrantedError(failures)
+        ok = len(results) - len(failures)
+        outcome.message = f"Granted on {ok} of {len(results)} subscriptions."
         if failures:
             outcome.status = Status.WARN
+            outcome.message += f" Couldn't grant on: {format_failures(failures)}."
 
-    reporter.done()
+    reporter.done(f"Datadog can install the Agent on VMs in {ok} subscription(s)")
     return results
 
 
@@ -204,7 +222,7 @@ def _print_summary(results: dict[str, AssignmentResult]) -> None:
     print("=" * 60)
     print(f"✅ Datadog can now install the Agent on VMs in {len(ok)} subscription(s).")
     if failed:
-        print(f"⚠ {len(failed)} subscription(s) weren't granted. Fix the reasons above and run this command again.")
+        print(f"⚠ {len(failed)} subscription(s) weren't granted. Fix the reasons above, then generate a new command in Datadog and run it.")
     print("=" * 60)
 
 
