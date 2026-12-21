@@ -48,6 +48,24 @@ class StepOutcome:
     message: Optional[str] = None
 
 
+class _PageStatus(Enum):
+    """Statuses the Datadog page reads where they differ from the shared Status values."""
+
+    WARNING = "warning"
+    USER_ACTIONABLE_ERROR = "user_actionable_error"
+
+
+_PAGE_STATUSES = {Status.WARN: _PageStatus.WARNING, Status.USER_ACTIONABLE_ERROR: _PageStatus.USER_ACTIONABLE_ERROR}
+
+
+class PageStatusReporter(StatusReporter):
+    """The shared reporter, sending the warning and error statuses the Datadog page understands."""
+
+    def report(self, step_id: str, status: Status, message: str, metadata: Optional[dict] = None) -> None:
+        # The shared reporter only reads status.value.
+        super().report(step_id, _PAGE_STATUSES.get(status, status), message, metadata)  # type: ignore[arg-type]
+
+
 def _is_timeout(e: BaseException) -> bool:
     timeouts = (TimeoutError, socket.timeout)
     return isinstance(e, timeouts) or (isinstance(e, URLError) and isinstance(e.reason, timeouts))
@@ -55,7 +73,7 @@ def _is_timeout(e: BaseException) -> bool:
 
 class Reporter:
     def __init__(self, workflow_id: str, status_reporter: Optional[StatusReporter] = None):
-        self.status = status_reporter or StatusReporter(WORKFLOW_TYPE, workflow_id)
+        self.status = status_reporter or PageStatusReporter(WORKFLOW_TYPE, workflow_id)
         self._step_number = 0
         self._report_failed = False
         self._reporting_stopped = False

@@ -3,10 +3,13 @@
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
 
 import socket
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
-from azure_agent_install_permissions.reporter import Reporter, Step
+import pytest
+
+from az_shared.script_status import Status
+from azure_agent_install_permissions.reporter import WORKFLOW_TYPE, PageStatusReporter, Reporter, Step
 
 
 def test_status_api_errors_warn_once_and_keep_reporting(capsys):
@@ -51,3 +54,26 @@ def test_messages_are_sentences():
         "Checking your permissions...",
         "Something went wrong: boom. Generate a new command in Datadog and run it to try again.",
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "sent"),
+    [
+        (Status.IN_PROGRESS, "in_progress"),
+        (Status.FINISHED, "finished"),
+        (Status.FAILED, "failed"),
+        (Status.CANCELLED, "cancelled"),
+        (Status.WARN, "warning"),
+        (Status.USER_ACTIONABLE_ERROR, "user_actionable_error"),
+    ],
+)
+def test_sends_statuses_the_datadog_page_reads(status, sent):
+    with patch("az_shared.script_status.dd_request") as dd_request:
+        PageStatusReporter(WORKFLOW_TYPE, "wf").report("role", status, "message", {"k": "v"})
+
+    body = dd_request.call_args[0][2]
+    assert body["data"]["attributes"] == {"status": sent, "step": "role", "message": "message", "metadata": {"k": "v"}}
+
+
+def test_reporter_uses_the_page_statuses_by_default():
+    assert isinstance(Reporter("wf").status, PageStatusReporter)
