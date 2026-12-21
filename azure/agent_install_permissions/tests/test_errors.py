@@ -35,8 +35,14 @@ def _from_cli(stderr: str, error_type: type = RuntimeError) -> Exception:
             "ERROR: Subscription '5415d8b3-ad95-4999-8943-abb514760691' not found. Check the spelling and casing and try again.",
             "not visible to you in this tenant",
         ),
+        (
+            'ERROR: Unauthorized({"error":{"code":"InvalidAuthenticationTokenTenant","message":"The access token is '
+            "from the wrong issuer 'https://sts.windows.net/aaaa/'. It must match the tenant "
+            "'https://sts.windows.net/bbbb/' associated with this subscription.\"}})",
+            "not visible to you in this tenant",
+        ),
     ],
-    ids=["known-json", "known-cli", "unknown-code", "no-code", "cli-subscription-not-found"],
+    ids=["known-json", "known-cli", "unknown-code", "no-code", "cli-subscription-not-found", "other-tenant"],
 )
 def test_describe_error(stderr, expected):
     assert describe_error(_from_cli(stderr)) == expected
@@ -57,3 +63,8 @@ def test_describe_error_throttled():
 
 def test_describe_error_truncates():
     assert len(describe_error(_from_cli("ERROR: " + "x" * 1000))) == 300
+
+
+def test_describe_error_subscription_in_another_tenant_is_not_a_permission_problem():
+    stderr = 'ERROR: Unauthorized({"error":{"code":"InvalidAuthenticationTokenTenant","message":"wrong issuer"}})'
+    assert describe_error(_from_cli(stderr, AccessError)) == "not visible to you in this tenant"

@@ -118,6 +118,8 @@ _CLI_SUBSCRIPTION_NOT_FOUND = re.compile(r"Subscription '[^']*' not found")
 _KNOWN_REASONS = {
     "SubscriptionNotFound": "not visible to you in this tenant",
     "InvalidSubscriptionId": "not visible to you in this tenant",
+    # The subscription belongs to another tenant than the one the user is signed in to.
+    "InvalidAuthenticationTokenTenant": "not visible to you in this tenant",
     "DisabledSubscription": "the subscription is disabled",
     "ReadOnlyDisabledSubscription": "the subscription is disabled",
     "RequestDisallowedByPolicy": "blocked by an Azure Policy assignment",
