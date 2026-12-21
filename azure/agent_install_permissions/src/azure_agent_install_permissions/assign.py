@@ -4,7 +4,6 @@
 
 """Assigning the chosen role to the app registration's service principal on each subscription."""
 
-import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -13,11 +12,13 @@ from typing import Callable, Optional
 from az_shared.execute_cmd import execute
 from common.shell import Cmd
 
-from .constants import role_definition_id
+from .constants import ASSIGN_ROLES_ACTION, role_definition_id
+from .errors import describe_error
 
 MAX_WORKERS = 10
 ASSIGNMENT_EXISTS_ERROR = "RoleAssignmentExists"
-ROLE_NOT_READY_ERROR = "RoleDefinitionDoesNotExist"
+# A new role definition or service principal can take a while to reach every Azure region.
+NOT_READY_ERRORS = ("RoleDefinitionDoesNotExist", "PrincipalNotFound")
 ROLE_NOT_READY_RETRIES = 6
 ROLE_NOT_READY_DELAY_SECONDS = 10
 
@@ -45,12 +46,7 @@ class AssignmentTarget:
     role_id: str
 
 
-def _reason(e: Exception) -> str:
-    """Azure's error text without the command echo and the az/python version footer the shared errors add."""
-    text = str(e)
-    if "\nstderr:" in text:
-        text = text.split("\nstderr:", 1)[1]
-    return re.split(r"\n(?:az version:|Could not retrieve 'az version')", text)[0].strip()
+DENIED_REASON = f"you don't have permission to assign roles here ({ASSIGN_ROLES_ACTION})"
 
 
 def assign_role(
@@ -73,10 +69,10 @@ def assign_role(
         except Exception as e:
             if ASSIGNMENT_EXISTS_ERROR in str(e):
                 return AssignmentResult(ALREADY_ASSIGNED, target.role_name)
-            if ROLE_NOT_READY_ERROR in str(e) and attempt < ROLE_NOT_READY_RETRIES - 1:
+            if any(code in str(e) for code in NOT_READY_ERRORS) and attempt < ROLE_NOT_READY_RETRIES - 1:
                 sleep(ROLE_NOT_READY_DELAY_SECONDS)
                 continue
-            return AssignmentResult(FAILED, target.role_name, _reason(e))
+            return AssignmentResult(FAILED, target.role_name, describe_error(e, denied=DENIED_REASON))
     raise AssertionError("unreachable")
 
 

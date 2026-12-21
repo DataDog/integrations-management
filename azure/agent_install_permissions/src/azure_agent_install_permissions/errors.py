@@ -2,7 +2,9 @@
 
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
 
-from az_shared.errors import UserActionRequiredError
+import re
+
+from az_shared.errors import AccessError, RateLimitExceededError, UserActionRequiredError
 
 from .constants import ASSIGN_ROLES_ACTION, CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
@@ -79,3 +81,47 @@ class NoSubscriptionGrantedError(UserActionRequiredError):
             "Datadog couldn't be given access on any subscription:\n"
             + _bullets([f"{sub}: {reason}" for sub, reason in failures.items()]),
         )
+
+
+MAX_REASON_LENGTH = 300
+_JSON_ERROR = re.compile(r'"code"\s*:\s*"(\w+)"\s*,\s*"message"\s*:\s*"((?:[^"\\]|\\.)*)"')
+_CLI_ERROR = re.compile(r"\((\w+)\)\s*([^\n]*)")
+_KNOWN_REASONS = {
+    "SubscriptionNotFound": "not visible to you in this tenant",
+    "InvalidSubscriptionId": "not visible to you in this tenant",
+    "DisabledSubscription": "the subscription is disabled",
+    "ReadOnlyDisabledSubscription": "the subscription is disabled",
+    "RequestDisallowedByPolicy": "blocked by an Azure Policy assignment",
+    "RoleDefinitionDoesNotExist": f"the {CUSTOM_ROLE_NAME} role still isn't available here; try again in a few minutes",
+    "PrincipalNotFound": "Azure can't find the app registration's service principal yet; try again in a few minutes",
+}
+
+
+def _azure_error_text(e: BaseException) -> str:
+    """Azure CLI's stderr for a failed command, without the command line the shared errors put in their message."""
+    stderr = getattr(e.__cause__ or e.__context__, "stderr", None)
+    if isinstance(stderr, str) and stderr.strip():
+        return stderr
+    text = str(e)
+    if "\nstderr:" in text:
+        text = text.split("\nstderr:", 1)[1]
+    return re.split(r"\n(?:az version:|Could not retrieve 'az version')", text)[0]
+
+
+def describe_error(e: BaseException, denied: str = "you don't have permission to do this") -> str:
+    """A short reason a customer can act on, without command lines, tracebacks or version footers."""
+    if isinstance(e, RateLimitExceededError):
+        return "Azure is throttling requests; try again in a few minutes"
+    text = _azure_error_text(e)
+    match = _JSON_ERROR.search(text) or _CLI_ERROR.search(text)
+    code = match.group(1) if match else None
+    if code in _KNOWN_REASONS:
+        return _KNOWN_REASONS[code]
+    if code == "AuthorizationFailed" or (isinstance(e, AccessError) and not code):
+        return denied
+    if match:
+        reason = f"{code}: {match.group(2).strip()}"
+    else:
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        reason = lines[0].removeprefix("ERROR:").strip() if lines else type(e).__name__
+    return reason if len(reason) <= MAX_REASON_LENGTH else reason[: MAX_REASON_LENGTH - 1] + "…"

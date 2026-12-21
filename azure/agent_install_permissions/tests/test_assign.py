@@ -4,11 +4,14 @@
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from az_shared.errors import AccessError
 from azure_agent_install_permissions.assign import (
     ALREADY_ASSIGNED,
     FAILED,
     GRANTED,
+    DENIED_REASON,
     ROLE_NOT_READY_RETRIES,
     AssignmentResult,
     AssignmentTarget,
@@ -41,32 +44,37 @@ def test_existing_assignment_counts_as_already_assigned(_execute):
     assert assign_role(SUB, "sp", TARGET).result == ALREADY_ASSIGNED
 
 
+@pytest.mark.parametrize("code", ["RoleDefinitionDoesNotExist", "PrincipalNotFound"])
 @patch(f"{MODULE}.execute")
-def test_retries_while_role_definition_is_not_ready(execute):
-    execute.side_effect = [_cli_error("(RoleDefinitionDoesNotExist) not found"), ""]
+def test_retries_while_role_or_principal_is_not_ready(execute, code):
+    execute.side_effect = [_cli_error(f"({code}) not found"), ""]
     sleep = MagicMock()
     assert assign_role(SUB, "sp", TARGET, sleep=sleep).result == GRANTED
     sleep.assert_called_once()
 
 
-@patch(f"{MODULE}.execute", side_effect=_cli_error("(RoleDefinitionDoesNotExist) not found"))
-def test_gives_up_when_role_definition_never_appears(execute):
-    result = assign_role(SUB, "sp", TARGET, sleep=MagicMock())
+@pytest.mark.parametrize("code", ["RoleDefinitionDoesNotExist", "PrincipalNotFound"])
+def test_gives_up_when_role_or_principal_never_appears(code):
+    sleep = MagicMock()
+    with patch(f"{MODULE}.execute", side_effect=_cli_error(f"({code}) not found")) as execute:
+        result = assign_role(SUB, "sp", TARGET, sleep=sleep)
     assert result.result == FAILED
+    assert "try again in a few minutes" in result.error
     assert execute.call_count == ROLE_NOT_READY_RETRIES
+    assert sleep.call_count == ROLE_NOT_READY_RETRIES - 1
 
 
-@patch(f"{MODULE}.execute", side_effect=_cli_error("(LinkedAuthorizationFailed) blocked by a condition"))
+@patch(f"{MODULE}.execute", side_effect=_cli_error("ERROR: (LinkedAuthorizationFailed) blocked by a condition"))
 def test_failure_keeps_azure_reason_only(_execute):
     result = assign_role(SUB, "sp", TARGET)
-    assert result == AssignmentResult(FAILED, CUSTOM_ROLE_NAME, "(LinkedAuthorizationFailed) blocked by a condition")
+    assert result == AssignmentResult(FAILED, CUSTOM_ROLE_NAME, "LinkedAuthorizationFailed: blocked by a condition")
 
 
 @patch(f"{MODULE}.execute")
 def test_partial_failure_across_subscriptions(execute):
     def fake_execute(cmd):
         if "/subscriptions/bad" in str(cmd):
-            raise AccessError("Insufficient permissions")
+            raise AccessError(f"Insufficient permissions to access resource when executing '{cmd}'")
         return ""
 
     execute.side_effect = fake_execute
@@ -74,7 +82,7 @@ def test_partial_failure_across_subscriptions(execute):
     assert list(results) == ["good", "bad"]
     assert results["good"].result == GRANTED
     assert results["bad"].result == FAILED
-    assert results["bad"].error.startswith("Insufficient permissions")
+    assert results["bad"].error == DENIED_REASON
 
 
 def test_to_metadata():
