@@ -51,7 +51,11 @@ def test_reports_every_problem_at_once():
     message = str(e.value)
     assert "DD_API_KEY is required" in message
     assert "CLIENT_ID is not a valid ID" in message
-    assert "invalid subscription IDs: bad" in message
+    assert "SUBSCRIPTIONS" not in message
+
+
+def test_keeps_tokens_that_are_not_subscription_ids():
+    assert parse_config(_env(SUBSCRIPTIONS=f"{SUB_A} Bad")).subscriptions == [SUB_A, "bad"]
 
 
 @pytest.mark.parametrize(

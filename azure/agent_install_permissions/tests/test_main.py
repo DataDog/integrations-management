@@ -136,6 +136,10 @@ def test_preflight_fails_when_user_cannot_assign_anywhere():
     status, metadata = flow.final("preflight")
     assert status == Status.USER_ACTIONABLE_ERROR
     assert metadata["subscriptions"][SUB_A]["can_assign_roles"] is False
+    message = flow.status.report.call_args_list[-1][0][2]
+    assert f"{SUB_A} (you don't have permission to assign roles" in message
+    assert f"{SUB_B} (unreadable)" in message
+    assert message.endswith("Ask an Owner or User Access Administrator on these subscriptions to run this command.")
     assert "role" not in flow.reported_steps()
     assert "done" not in flow.reported_steps()
 

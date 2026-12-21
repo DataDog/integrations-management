@@ -5,14 +5,12 @@
 """Sign-in, service principal lookup and per-subscription permission checks."""
 
 import json
-import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 from urllib.error import HTTPError
 
 from az_shared.auth import check_login
-from az_shared.errors import ResourceNotFoundError
 from az_shared.execute_cmd import execute_json
 from common.requests import request
 from common.shell import Cmd
@@ -27,11 +25,19 @@ from .constants import (
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
 )
-from .errors import ServicePrincipalNotFoundError, TenantNotFoundError, WrongTenantError
+from .config import GUID_PATTERN
+from .errors import (
+    ServicePrincipalAccessDeniedError,
+    ServicePrincipalLookupError,
+    ServicePrincipalNotFoundError,
+    TenantNotFoundError,
+    WrongTenantError,
+    describe_error,
+)
 from .permissions import allows, get_permissions
 
 MAX_WORKERS = 10
-GUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+INVALID_SUBSCRIPTION_REASON = "not a valid subscription ID"
 LOGIN_URL = "https://login.microsoftonline.com"
 
 
@@ -80,6 +86,8 @@ def find_service_principal(client_id: str, tenant: str) -> ServicePrincipal:
         TenantNotFoundError: If the configured tenant domain can't be resolved.
         WrongTenantError: If the user is signed in to another tenant.
         ServicePrincipalNotFoundError: If the service principal isn't in the signed-in tenant.
+        ServicePrincipalAccessDeniedError: If the user can't read service principals in Entra ID.
+        ServicePrincipalLookupError: If the lookup fails for another reason.
     """
     tenant_id = json.loads(check_login())["tenantId"].lower()
     if resolve_tenant_id(tenant) != tenant_id:
@@ -91,8 +99,13 @@ def find_service_principal(client_id: str, tenant: str) -> ServicePrincipal:
             .param("--query", "{id:id, displayName:displayName}")
             .param("--output", "json")
         )
-    except (RuntimeError, ResourceNotFoundError) as e:
-        raise ServicePrincipalNotFoundError(client_id, tenant_id) from e
+    except Exception as e:
+        text = str(e)
+        if "Authorization_RequestDenied" in text or "Insufficient privileges" in text:
+            raise ServicePrincipalAccessDeniedError(client_id) from e
+        if "does not exist" in text or "doesn't exist" in text or "ResourceNotFound" in text:
+            raise ServicePrincipalNotFoundError(client_id, tenant_id) from e
+        raise ServicePrincipalLookupError(client_id, describe_error(e)) from e
     if not sp:
         raise ServicePrincipalNotFoundError(client_id, tenant_id)
     return ServicePrincipal(object_id=sp["id"], display_name=sp.get("displayName") or client_id, tenant_id=tenant_id)
@@ -125,10 +138,13 @@ def get_existing_role(subscription_id: str, principal_id: str) -> Optional[str]:
 
 
 def check_subscription(subscription_id: str, principal_id: str) -> SubscriptionAccess:
+    if not GUID_PATTERN.match(subscription_id):
+        return SubscriptionAccess(False, False, None, INVALID_SUBSCRIPTION_REASON)
     try:
         permissions = get_permissions(f"/subscriptions/{subscription_id}")
     except Exception as e:
-        return SubscriptionAccess(False, False, None, f"Couldn't read your permissions on this subscription: {e}")
+        reason = describe_error(e, denied="you can't read your permissions on this subscription")
+        return SubscriptionAccess(False, False, None, reason)
     try:
         existing_role = get_existing_role(subscription_id, principal_id)
     except Exception:

@@ -57,10 +57,8 @@ def parse_config(env: Mapping[str, str] = os.environ) -> Config:
     if tenant_id and not TENANT_PATTERN.match(tenant_id):
         errors.append(f"TENANT_ID is not a valid tenant ID or domain: {values['TENANT_ID']}")
 
+    # Tokens that aren't subscription IDs are reported as failed subscriptions rather than failing the whole run.
     subscriptions = parse_subscriptions(values["SUBSCRIPTIONS"])
-    invalid = [s for s in subscriptions if not GUID_PATTERN.match(s)]
-    if invalid:
-        errors.append(f"SUBSCRIPTIONS contains invalid subscription IDs: {', '.join(invalid)}")
 
     if errors:
         raise InputParamValidationError("\n".join(errors))

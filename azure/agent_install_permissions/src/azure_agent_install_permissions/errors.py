@@ -6,9 +6,14 @@ import re
 
 from az_shared.errors import AccessError, RateLimitExceededError, UserActionRequiredError
 
-from .constants import ASSIGN_ROLES_ACTION, CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
+from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
-ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command instead."
+ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command."
+RETRY_HINT = "Fix the reasons above. Then generate a new command in Datadog and run it."
+
+
+def format_failures(failures: dict[str, str]) -> str:
+    return "; ".join(f"{sub} ({reason})" for sub, reason in failures.items())
 
 
 def _bullets(items: list[str]) -> str:
@@ -21,6 +26,23 @@ class ServicePrincipalNotFoundError(UserActionRequiredError):
             f"Service principal for client ID {client_id} not found in tenant {tenant_id}",
             f"The app registration {client_id} wasn't found in the Azure tenant you're signed in to ({tenant_id}). "
             "Sign in to the tenant that holds it with `az login --tenant <tenant ID>` and run the command again.",
+        )
+
+
+class ServicePrincipalAccessDeniedError(UserActionRequiredError):
+    def __init__(self, client_id: str):
+        super().__init__(
+            f"Not allowed to read the service principal for client ID {client_id}",
+            f"You don't have permission to read the app registration {client_id} in Microsoft Entra ID. "
+            "Ask someone who can read app registrations and assign roles on these subscriptions to run this command.",
+        )
+
+
+class ServicePrincipalLookupError(UserActionRequiredError):
+    def __init__(self, client_id: str, reason: str):
+        super().__init__(
+            f"Couldn't look up the service principal for client ID {client_id}: {reason}",
+            f"Couldn't look up the app registration {client_id} in Microsoft Entra ID: {reason}.",
         )
 
 
@@ -44,11 +66,11 @@ class TenantNotFoundError(UserActionRequiredError):
 
 
 class NoUsableSubscriptionError(UserActionRequiredError):
-    def __init__(self, subscriptions: list[str]):
+    def __init__(self, failures: dict[str, str], needs_admin: bool):
+        hint = ADMIN_HINT if needs_admin else RETRY_HINT
         super().__init__(
-            "No subscription where the user can assign roles",
-            f"You don't have permission to assign roles ({ASSIGN_ROLES_ACTION}) on any of these subscriptions:\n"
-            f"{_bullets(subscriptions)}\n{ADMIN_HINT}",
+            "No subscription where the user can grant access",
+            f"Couldn't grant access on any subscription: {format_failures(failures)}. {hint}",
         )
 
 
@@ -124,4 +146,5 @@ def describe_error(e: BaseException, denied: str = "you don't have permission to
     else:
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         reason = lines[0].removeprefix("ERROR:").strip() if lines else type(e).__name__
+    reason = reason.rstrip(".")
     return reason if len(reason) <= MAX_REASON_LENGTH else reason[: MAX_REASON_LENGTH - 1] + "…"

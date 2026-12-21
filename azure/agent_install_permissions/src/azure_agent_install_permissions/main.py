@@ -32,8 +32,8 @@ from .preflight import SubscriptionAccess, check_subscriptions, find_service_pri
 from .reporter import Reporter, Step
 from .role import confirm_fallback, ensure_custom_role
 
-DECLINED_REASON = f"You can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
-NO_ASSIGN_REASON = f"You don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
+DECLINED_REASON = f"you can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
+NO_ASSIGN_REASON = f"you don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
 HTTP_TIMEOUT_SECONDS = 10
 
 
@@ -59,7 +59,9 @@ def run(
         }
         _print_access(reporter, access)
         if not any(a.existing_role or a.can_assign_roles for a in access.values()):
-            raise NoUsableSubscriptionError(config.subscriptions)
+            failures = {sub: _result_for(sub, a, None).error or "" for sub, a in access.items()}
+            needs_admin = any(not a.error and not a.can_assign_roles for a in access.values())
+            raise NoUsableSubscriptionError(failures, needs_admin)
 
     needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
     custom_subs = [s for s in needs_grant if access[s].can_create_roles]

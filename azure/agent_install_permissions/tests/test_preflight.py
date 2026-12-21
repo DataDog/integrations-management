@@ -16,12 +16,15 @@ from azure_agent_install_permissions.constants import (
     FALLBACK_ROLE_NAME,
 )
 from azure_agent_install_permissions.errors import (
+    ServicePrincipalAccessDeniedError,
+    ServicePrincipalLookupError,
     ServicePrincipalNotFoundError,
     TenantNotFoundError,
     WrongTenantError,
 )
 from azure_agent_install_permissions.permissions import Permission
 from azure_agent_install_permissions.preflight import (
+    INVALID_SUBSCRIPTION_REASON,
     ServicePrincipal,
     SubscriptionAccess,
     check_subscription,
@@ -115,6 +118,27 @@ def test_find_service_principal_missing_from_the_tenant(check_login, execute_jso
 
 
 @pytest.mark.parametrize(
+    "error, expected",
+    [
+        (
+            RuntimeError("stderr: ERROR: Insufficient privileges to complete the operation. Authorization_RequestDenied"),
+            ServicePrincipalAccessDeniedError,
+        ),
+        (RuntimeError("stderr: ERROR: (Weird) odd"), ServicePrincipalLookupError),
+    ],
+    ids=["denied", "other"],
+)
+@patch(f"{MODULE}.execute_json")
+@patch(f"{MODULE}.check_login")
+def test_find_service_principal_other_failures(check_login, execute_json, error, expected):
+    check_login.return_value = json.dumps({"tenantId": TENANT})
+    execute_json.side_effect = error
+    with pytest.raises(expected) as e:
+        find_service_principal("client", TENANT)
+    assert "wasn't found" not in e.value.user_action_message
+
+
+@pytest.mark.parametrize(
     "assignments, expected",
     [
         ([], None),
@@ -139,11 +163,21 @@ def test_check_subscription(_get_permissions, _get_existing_role):
     assert check_subscription(SUB, "sp") == SubscriptionAccess(True, False, None)
 
 
-@patch(f"{MODULE}.get_permissions", side_effect=RuntimeError("boom"))
-def test_check_subscription_unreadable(_get_permissions):
+@patch(f"{MODULE}.get_permissions")
+def test_check_subscription_unreadable(get_permissions):
+    get_permissions.side_effect = RuntimeError(
+        'Command failed: az rest\nstdout: \nstderr: ERROR: Not Found({"error":{"code":"SubscriptionNotFound",'
+        '"message":"The subscription could not be found."}})'
+    )
     access = check_subscription(SUB, "sp")
     assert not access.can_assign_roles
-    assert "boom" in access.error
+    assert access.error == "not visible to you in this tenant"
+
+
+@patch(f"{MODULE}.get_permissions")
+def test_check_subscription_not_a_subscription_id(get_permissions):
+    assert check_subscription("not-a-guid", "sp") == SubscriptionAccess(False, False, None, INVALID_SUBSCRIPTION_REASON)
+    get_permissions.assert_not_called()
 
 
 @patch(f"{MODULE}.get_existing_role", side_effect=RuntimeError("boom"))
