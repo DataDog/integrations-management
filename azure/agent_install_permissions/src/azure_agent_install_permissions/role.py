@@ -7,10 +7,10 @@
 import json
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Optional
 
+from az_shared.errors import AccessError
 from az_shared.execute_cmd import execute, execute_json
 from common.shell import Cmd
 
@@ -23,12 +23,12 @@ from .constants import (
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_NAME,
 )
-from .errors import CustomRoleNameConflictError
+from .errors import CustomRoleNameConflictError, RoleWriteDeniedError
 
-MAX_WORKERS = 10
 ROLE_READY_TIMEOUT_SECONDS = 120
 ROLE_READY_POLL_SECONDS = 5
 NAME_CONFLICT_ERROR = "RoleDefinitionWithSameNameExists"
+ROLE_NOT_FOUND_ERROR = "RoleDefinitionDoesNotExist"
 
 
 @dataclass(frozen=True)
@@ -37,48 +37,34 @@ class CustomRoleResult:
     result: str  # created, updated or unchanged
 
 
-def _role_definition_url(scope: str) -> str:
+def _role_definition_url(scope: str = "") -> str:
     return (
         f"{ARM_URL}{scope}/providers/Microsoft.Authorization/roleDefinitions/{CUSTOM_ROLE_ID}"
         f"?api-version={AUTHORIZATION_API_VERSION}"
     )
 
 
-def get_role_definition(subscription_id: str) -> Optional[dict]:
-    """Read the custom role at a subscription. None if it doesn't exist or isn't assignable there."""
-    try:
-        return execute_json(Cmd(["az", "rest"]).param("-u", _role_definition_url(f"/subscriptions/{subscription_id}")))
-    except Exception:
-        return None
+def get_role_definition(subscription_id: Optional[str] = None) -> Optional[dict]:
+    """Read the custom role at a subscription, or across the tenant when no subscription is given.
 
-
-def _first_found(subscriptions: list[str]) -> Optional[dict]:
-    if not subscriptions:
-        return None
-    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_WORKERS)) as executor:
-        return next((d for d in executor.map(get_role_definition, subscriptions) if d), None)
-
-
-def list_tenant_subscriptions(tenant_id: str) -> list[str]:
-    result = execute_json(
-        Cmd(["az", "account", "list"])
-        .param("--query", f"[?tenantId=='{tenant_id}'].id")
-        .param("--output", "json")
-    )
-    return [s.lower() for s in result or []]
-
-
-def find_role_definition(subscriptions: list[str], tenant_id: str) -> Optional[dict]:
-    """Find the custom role if an earlier run created it.
-
-    A role definition can only be read at a scope it's assignable at. When an earlier run covered other
-    subscriptions, look at every subscription the user can see, so its scopes are kept rather than overwritten.
+    Returns None only when Azure says the role doesn't exist there. Any other failure is raised: treating it as
+    "absent" would make the next write drop the scopes an earlier run added.
     """
-    found = _first_found(subscriptions)
-    if found:
-        return found
-    others = [s for s in list_tenant_subscriptions(tenant_id) if s not in subscriptions]
-    return _first_found(others)
+    scope = f"/subscriptions/{subscription_id}" if subscription_id else ""
+    try:
+        definition = execute_json(Cmd(["az", "rest"]).param("-u", _role_definition_url(scope)))
+    except Exception as e:
+        if ROLE_NOT_FOUND_ERROR in str(e):
+            return None
+        raise
+    if not isinstance(definition, dict):
+        raise RuntimeError(f"Unexpected response when reading the {CUSTOM_ROLE_NAME} role: {definition!r}")
+    return definition
+
+
+def find_role_definition() -> Optional[dict]:
+    """Find the custom role if an earlier run created it, whichever subscriptions it's assignable on."""
+    return get_role_definition()
 
 
 def _role_definition_body(assignable_scopes: list[str]) -> dict:
@@ -87,7 +73,9 @@ def _role_definition_body(assignable_scopes: list[str]) -> dict:
             "roleName": CUSTOM_ROLE_NAME,
             "description": CUSTOM_ROLE_DESCRIPTION,
             "type": "CustomRole",
-            "permissions": [{"actions": CUSTOM_ROLE_ACTIONS, "notActions": []}],
+            "permissions": [
+                {"actions": CUSTOM_ROLE_ACTIONS, "notActions": [], "dataActions": [], "notDataActions": []}
+            ],
             "assignableScopes": assignable_scopes,
         }
     }
@@ -96,13 +84,19 @@ def _role_definition_body(assignable_scopes: list[str]) -> dict:
 def _is_up_to_date(definition: dict, assignable_scopes: list[str]) -> bool:
     properties = definition.get("properties") or {}
     permissions = properties.get("permissions") or []
-    if len(permissions) != 1 or permissions[0].get("notActions"):
+    if len(permissions) != 1:
         return False
-    actions = {a.lower() for a in permissions[0].get("actions") or []}
+    permission = permissions[0]
+    if any(permission.get(key) for key in ("notActions", "dataActions", "notDataActions")):
+        return False
+    actions = {a.lower() for a in permission.get("actions") or []}
     existing_scopes = {s.lower() for s in properties.get("assignableScopes") or []}
-    return actions == {a.lower() for a in CUSTOM_ROLE_ACTIONS} and existing_scopes == {
-        s.lower() for s in assignable_scopes
-    }
+    return (
+        properties.get("roleName") == CUSTOM_ROLE_NAME
+        and properties.get("description") == CUSTOM_ROLE_DESCRIPTION
+        and actions == {a.lower() for a in CUSTOM_ROLE_ACTIONS}
+        and existing_scopes == {s.lower() for s in assignable_scopes}
+    )
 
 
 def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> None:
@@ -113,6 +107,8 @@ def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> 
             .param("-u", _role_definition_url(f"/subscriptions/{subscription_id}"))
             .param("--body", json.dumps(_role_definition_body(assignable_scopes)))
         )
+    except AccessError as e:
+        raise RoleWriteDeniedError(str(e)) from e
     except RuntimeError as e:
         if NAME_CONFLICT_ERROR in str(e):
             raise CustomRoleNameConflictError(str(e)) from e
@@ -137,15 +133,17 @@ def wait_for_role_definition(
         sleep(ROLE_READY_POLL_SECONDS)
 
 
-def ensure_custom_role(
-    subscriptions: list[str], tenant_id: str, sleep: Callable[[float], None] = time.sleep
-) -> CustomRoleResult:
+def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> CustomRoleResult:
     """Create the custom role, or update it so it has exactly our actions and can be assigned on these subscriptions.
 
     Existing assignable scopes are kept, so a run never takes the role away from subscriptions an earlier run covered.
+
+    Raises:
+        RoleWriteDeniedError: If Azure denies writing the role, even though the permission check allowed it.
+        CustomRoleNameConflictError: If another custom role already has our role's name.
     """
     wanted = [f"/subscriptions/{s}" for s in subscriptions]
-    existing = find_role_definition(subscriptions, tenant_id)
+    existing = find_role_definition()
     if existing:
         scopes = list((existing.get("properties") or {}).get("assignableScopes") or [])
         known = {s.lower() for s in scopes}

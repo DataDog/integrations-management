@@ -68,6 +68,10 @@ class CustomRoleNameConflictError(UserActionRequiredError):
         )
 
 
+class RoleWriteDeniedError(Exception):
+    """Azure denied writing the custom role, e.g. because of a deny assignment or a scope the user can't write."""
+
+
 class NoSubscriptionGrantedError(UserActionRequiredError):
     def __init__(self, failures: dict[str, str]):
         super().__init__(

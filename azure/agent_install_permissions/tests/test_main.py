@@ -88,7 +88,7 @@ def test_happy_path_grants_custom_role():
     results = flow.run()
 
     assert {s: r.result for s, r in results.items()} == {SUB_A: GRANTED, SUB_B: GRANTED}
-    flow.ensure_custom_role.assert_called_once_with([SUB_A, SUB_B], "tenant")
+    flow.ensure_custom_role.assert_called_once_with([SUB_A, SUB_B])
     flow.confirm.assert_not_called()
     status, metadata = flow.final("role")
     assert status == Status.FINISHED
@@ -114,7 +114,7 @@ def test_already_assigned_subscription_is_skipped():
     results = flow.run()
 
     assert flow.targets() == {SUB_B: CUSTOM_ROLE_NAME}
-    flow.ensure_custom_role.assert_called_once_with([SUB_B], "tenant")
+    flow.ensure_custom_role.assert_called_once_with([SUB_B])
     assert results[SUB_A] == AssignmentResult(ALREADY_ASSIGNED, CUSTOM_ROLE_NAME)
 
 

@@ -71,7 +71,7 @@ def run(
         if fallback_subs and not fallback_accepted and not custom_subs and not already_assigned:
             raise FallbackDeclinedError(fallback_subs)
         if custom_subs:
-            custom = ensure_custom_role(custom_subs, sp.tenant_id)
+            custom = ensure_custom_role(custom_subs)
             outcome.metadata["custom_role"] = {
                 "name": CUSTOM_ROLE_NAME,
                 "role_definition_id": custom.role_definition_id,
