@@ -21,7 +21,6 @@ from common.datadog_validation import validate_api_key, validate_app_key
 from .assign import ALREADY_ASSIGNED, FAILED, AssignmentResult, AssignmentTarget, assign_roles
 from .config import Config, parse_config
 from .constants import (
-    ASSIGN_ROLES_ACTION,
     CUSTOM_ROLE_ID,
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_ID,
@@ -47,7 +46,7 @@ DECLINED_REASON = f"you can't create custom roles here and chose not to use {FAL
 NO_TERMINAL_REASON = (
     f"you can't create custom roles here and there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
 )
-NO_ASSIGN_REASON = f"you don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
+NO_ASSIGN_REASON = "you can't assign roles here"
 HTTP_TIMEOUT_SECONDS = 10
 KEYS_UNVERIFIED_WARNING = "Couldn't verify your Datadog keys, so the Datadog page may not show progress. Setup continues."
 

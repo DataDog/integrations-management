@@ -168,7 +168,7 @@ def test_preflight_fails_when_user_cannot_assign_anywhere():
     assert status == Status.USER_ACTIONABLE_ERROR
     assert metadata["subscriptions"][SUB_A]["can_assign_roles"] is False
     message = flow.status.report.call_args_list[-1][0][2]
-    assert f"{SUB_A} (you don't have permission to assign roles" in message
+    assert f"{SUB_A} (you can't assign roles here)" in message
     assert f"{SUB_B} (unreadable)" in message
     assert message.endswith("Ask an Owner or User Access Administrator on these subscriptions to run this command.")
     assert "role" not in flow.reported_steps()
@@ -247,7 +247,7 @@ def test_partial_failure_reports_warn_with_per_subscription_results():
     assert "assign roles" in metadata["subscriptions"][SUB_C]["error"]
     assert flow.message("assign") == (
         f"Granted on 1 of 3 subscriptions. Couldn't grant on: {SUB_B} ((RequestDisallowedByPolicy) denied); "
-        f"{SUB_C} (you don't have permission to assign roles (Microsoft.Authorization/roleAssignments/write))."
+        f"{SUB_C} (you can't assign roles here)."
     )
     assert flow.final("done")[0] == Status.FINISHED
 
