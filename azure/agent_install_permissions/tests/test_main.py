@@ -327,13 +327,16 @@ def test_role_write_denied_offers_vm_contributor(answer, expected):
     assert flow.final("done")[0] == Status.FINISHED
 
 
-def test_role_write_denied_while_repairing_drift_only_warns():
-    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)})
+def test_role_write_denied_while_repairing_drift_is_not_a_problem():
+    holds_role = SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)
+    flow = Flow({SUB_A: holds_role, SUB_B: holds_role})
     flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
     results = flow.run()
 
     flow.confirm.assert_not_called()
-    assert flow.final("role")[0] == Status.WARN
+    assert flow.final("role")[0] == Status.FINISHED
+    assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
+    assert results[SUB_B].result == ALREADY_ASSIGNED
     assert results[SUB_A].result == ALREADY_ASSIGNED
     assert flow.final("done")[0] == Status.FINISHED
 
@@ -471,3 +474,14 @@ def test_no_terminal_with_nothing_else_stops():
     message = flow.message("role")
     assert f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME} instead" in message
     assert "chose" not in message
+
+
+def test_role_write_denied_while_repairing_drift_still_offers_vm_contributor_elsewhere():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME), SUB_B: CAN_ONLY_ASSIGN}, confirm=True)
+    flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
+    results = flow.run()
+
+    flow.confirm.assert_called_once_with([SUB_B])
+    assert results[SUB_B] == AssignmentResult(GRANTED, FALLBACK_ROLE_NAME)
+    assert flow.final("role")[0] == Status.WARN
+    assert flow.message("role").startswith(f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s)")

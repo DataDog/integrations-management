@@ -106,13 +106,15 @@ def run(
                     "subscriptions": role_subs,
                 }
                 reporter.success(f"{CUSTOM_ROLE_NAME} role {custom.result}")
-            except RoleWriteDeniedError as e:
+            except RoleWriteDeniedError:
                 if custom_subs:
                     reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
                     fallback_subs = custom_subs + fallback_subs
                     custom_subs = []
                 else:
-                    role_error = e
+                    # Every subscription that needs the role already holds it, so an update Azure won't let this
+                    # user write doesn't block anything.
+                    reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role; Datadog already holds it")
             except Exception as e:
                 role_error = e
 
