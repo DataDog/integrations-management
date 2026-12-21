@@ -4,10 +4,13 @@
 
 """End-to-end flow of run(), with Azure calls replaced and the status API recorded."""
 
+import os
+import socket
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from az_shared.errors import InputParamValidationError
 from az_shared.script_status import Status
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
 from azure_agent_install_permissions.config import Config
@@ -22,7 +25,7 @@ from azure_agent_install_permissions.errors import (
     NoSubscriptionGrantedError,
     NoUsableSubscriptionError,
 )
-from azure_agent_install_permissions.main import run
+from azure_agent_install_permissions.main import HTTP_TIMEOUT_SECONDS, _validate_datadog_keys, main, run
 from azure_agent_install_permissions.preflight import ServicePrincipal, SubscriptionAccess
 from azure_agent_install_permissions.reporter import Reporter
 from azure_agent_install_permissions.role import CustomRoleResult
@@ -218,3 +221,41 @@ def test_unexpected_error_marks_step_failed():
     with pytest.raises(RuntimeError):
         flow.run()
     assert flow.final("role")[0] == Status.FAILED
+
+
+def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):
+    env = {
+        "CLIENT_ID": "33333333-3333-3333-3333-333333333333",
+        "TENANT_ID": "44444444-4444-4444-4444-444444444444",
+        "SUBSCRIPTIONS": SUB_A,
+        "DD_API_KEY": " api ",
+        "DD_APP_KEY": "app",
+        "DD_SITE": " datadoghq.eu\n",
+        "WORKFLOW_ID": "wf",
+    }
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    previous = socket.getdefaulttimeout()
+    try:
+        with (
+            patch(f"{MODULE}._validate_datadog_keys"),
+            patch(f"{MODULE}.run", return_value={}),
+            patch(f"{MODULE}._print_summary"),
+        ):
+            main()
+        assert socket.getdefaulttimeout() == HTTP_TIMEOUT_SECONDS
+        assert os.environ["DD_SITE"] == "datadoghq.eu"
+        assert os.environ["DD_API_KEY"] == "api"
+    finally:
+        socket.setdefaulttimeout(previous)
+
+
+@pytest.mark.parametrize("failing", ["validate_api_key", "validate_app_key"])
+def test_unreachable_datadog_is_an_input_error(failing):
+    with (
+        patch(f"{MODULE}.validate_api_key"),
+        patch(f"{MODULE}.validate_app_key"),
+        patch(f"{MODULE}.{failing}", side_effect=TimeoutError("timed out")),
+    ):
+        with pytest.raises(InputParamValidationError, match="Couldn't reach Datadog at api.datadoghq.com"):
+            _validate_datadog_keys(_config([SUB_A]))

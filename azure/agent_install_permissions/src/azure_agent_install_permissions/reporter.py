@@ -4,12 +4,14 @@
 
 """Progress for the terminal and for the Datadog page, through the workflow-status API."""
 
+import socket
 import sys
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Optional
+from urllib.error import URLError
 
 from az_shared.errors import UserActionRequiredError
 from az_shared.script_status import Status, StatusReporter
@@ -43,36 +45,54 @@ class StepOutcome:
     status: Status = Status.FINISHED
 
 
+def _is_timeout(e: BaseException) -> bool:
+    timeouts = (TimeoutError, socket.timeout)
+    return isinstance(e, timeouts) or (isinstance(e, URLError) and isinstance(e.reason, timeouts))
+
+
 class Reporter:
     def __init__(self, workflow_id: str, status_reporter: Optional[StatusReporter] = None):
-        # best_effort: an outage of the workflow-status API must not stop the grant itself.
-        self.status = status_reporter or StatusReporter(WORKFLOW_TYPE, workflow_id, best_effort=True)
+        self.status = status_reporter or StatusReporter(WORKFLOW_TYPE, workflow_id)
         self._step_number = 0
+        self._report_failed = False
+        self._reporting_stopped = False
+
+    def _report(self, step: Step, status: Status, message: str, metadata: Optional[dict] = None) -> None:
+        """Best effort: an outage of the workflow-status API must not stop the grant itself."""
+        if self._reporting_stopped:
+            return
+        try:
+            self.status.report(step.value, status, message, metadata or None)
+        except Exception as e:
+            if not self._report_failed:
+                self._report_failed = True
+                print("    ⚠ Couldn't report progress to Datadog. Setup continues.", file=sys.stderr)
+            # Each report would wait for the full timeout again, so stop trying once the API hangs.
+            if _is_timeout(e):
+                self._reporting_stopped = True
 
     @contextmanager
     def step(self, step: Step) -> Generator[StepOutcome, None, None]:
         self._step_number += 1
         print(f"\n[{self._step_number}/{len(STEP_TITLES)}] {STEP_TITLES[step]}...")
-        self.status.report(step.value, Status.IN_PROGRESS, f"{step.value}: {Status.IN_PROGRESS.value}")
+        self._report(step, Status.IN_PROGRESS, f"{step.value}: {Status.IN_PROGRESS.value}")
         outcome = StepOutcome()
         try:
             yield outcome
         except UserActionRequiredError as e:
-            self.status.report(step.value, Status.USER_ACTIONABLE_ERROR, e.user_action_message, outcome.metadata or None)
+            self._report(step, Status.USER_ACTIONABLE_ERROR, e.user_action_message, outcome.metadata)
             raise
         except KeyboardInterrupt:
-            self.status.report(step.value, Status.CANCELLED, f"{step.value}: cancelled", outcome.metadata or None)
+            self._report(step, Status.CANCELLED, f"{step.value}: cancelled", outcome.metadata)
             raise
         except Exception as e:
-            self.status.report(step.value, Status.FAILED, f"{step.value}: {e}", outcome.metadata or None)
+            self._report(step, Status.FAILED, f"{step.value}: {e}", outcome.metadata)
             raise
         else:
-            self.status.report(
-                step.value, outcome.status, f"{step.value}: {outcome.status.value}", outcome.metadata or None
-            )
+            self._report(step, outcome.status, f"{step.value}: {outcome.status.value}", outcome.metadata)
 
     def done(self) -> None:
-        self.status.report(Step.DONE.value, Status.FINISHED, f"{Step.DONE.value}: {Status.FINISHED.value}")
+        self._report(Step.DONE, Status.FINISHED, f"{Step.DONE.value}: {Status.FINISHED.value}")
 
     @staticmethod
     def success(message: str) -> None:

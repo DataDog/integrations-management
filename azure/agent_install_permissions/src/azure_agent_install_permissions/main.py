@@ -7,6 +7,8 @@
 Runs in Azure Cloud Shell as the signed-in user and reports progress to Datadog under WORKFLOW_ID.
 """
 
+import os
+import socket
 import sys
 from typing import Callable, Optional
 
@@ -30,6 +32,7 @@ from .role import confirm_fallback, ensure_custom_role
 
 DECLINED_REASON = f"You can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
 NO_ASSIGN_REASON = f"You don't have permission to assign roles ({ASSIGN_ROLES_ACTION})"
+HTTP_TIMEOUT_SECONDS = 10
 
 
 def run(
@@ -155,15 +158,23 @@ def _validate_datadog_keys(config: Config) -> None:
         validate_api_key(config.api_key, config.site)
     except InvalidAPIKeyError:
         raise InputParamValidationError(f"DD_API_KEY is not valid for DD_SITE {config.site}") from None
+    except OSError:
+        raise InputParamValidationError(f"Couldn't reach Datadog at api.{config.site}") from None
     try:
         validate_app_key(config.api_key, config.app_key, config.site)
     except InvalidAppKeyError:
         raise InputParamValidationError("DD_APP_KEY is not valid") from None
+    except OSError:
+        raise InputParamValidationError(f"Couldn't reach Datadog at api.{config.site}") from None
 
 
 def main() -> None:
+    # The shared HTTP helpers set no timeout, so a hanging endpoint would otherwise hang the script.
+    socket.setdefaulttimeout(HTTP_TIMEOUT_SECONDS)
     try:
         config = parse_config()
+        # The shared status reporter reads these from the environment; use the trimmed values.
+        os.environ.update(DD_SITE=config.site, DD_API_KEY=config.api_key, DD_APP_KEY=config.app_key)
         _validate_datadog_keys(config)
     except InputParamValidationError as e:
         print(f"❌ {e.user_action_message}", file=sys.stderr)
