@@ -11,7 +11,6 @@ This project builds three quickstart executables:
 - **Sets up**:
   - Azure App Registration with Monitoring Reader role for Metric Collection, Resource Collection, and more
   - (Optional) Log Forwarder for Log Collection
-  - (Optional) Datadog Agent on VMs
 
 #### Log Forwarding Quickstart (`azure_log_forwarding_quickstart.pyz`)
 - **Purpose**: Log Forwarder setup and/or modification
