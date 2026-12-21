@@ -51,7 +51,7 @@ def test_messages_are_sentences():
     assert messages == [
         "Checking your Azure sign-in...",
         "Signed in",
-        "Checking your permissions...",
+        "Checking the app registration and subscriptions...",
         "Something went wrong: boom. Generate a new command in Datadog and run it to try again.",
     ]
 

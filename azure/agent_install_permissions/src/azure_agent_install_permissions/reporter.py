@@ -33,7 +33,7 @@ class Step(str, Enum):
 
 STEP_TITLES = {
     Step.LOGIN: "Checking your Azure sign-in",
-    Step.PREFLIGHT: "Checking your permissions",
+    Step.PREFLIGHT: "Checking the app registration and subscriptions",
     Step.ROLE: "Preparing the role",
     Step.ASSIGN: "Granting access on each subscription",
 }

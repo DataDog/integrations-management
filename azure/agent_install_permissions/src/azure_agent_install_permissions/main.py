@@ -37,7 +37,7 @@ from .errors import (
     describe_error,
     format_failures,
 )
-from .preflight import SubscriptionAccess, check_subscriptions, find_service_principal
+from .preflight import SubscriptionAccess, check_subscriptions, check_tenant, find_service_principal
 from .reporter import Reporter, Step
 from .role import confirm_fallback, ensure_custom_role
 
@@ -53,12 +53,13 @@ def run(
     confirm: Callable[[list[str]], bool] = confirm_fallback,
 ) -> dict[str, AssignmentResult]:
     with reporter.step(Step.LOGIN) as outcome:
-        sp = find_service_principal(config.client_id, config.tenant_id)
-        reporter.success(f"Signed in to tenant {sp.tenant_id}")
-        reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
-        outcome.message = f"Signed in to Azure tenant {sp.tenant_id} and found app registration {sp.display_name}"
+        tenant_id = check_tenant(config.tenant_id)
+        reporter.success(f"Signed in to tenant {tenant_id}")
+        outcome.message = f"Signed in to Azure tenant {tenant_id}"
 
     with reporter.step(Step.PREFLIGHT) as outcome:
+        sp = find_service_principal(config.client_id, tenant_id)
+        reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
         access = check_subscriptions(config.subscriptions, sp.object_id)
         outcome.metadata["subscriptions"] = {
             sub: {

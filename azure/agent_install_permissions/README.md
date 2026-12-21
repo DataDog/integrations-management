@@ -4,8 +4,8 @@ Grants a Datadog app registration the Azure permissions Datadog needs to install
 
 ## What it does
 
-1. **`login`**: checks you're signed in to the app registration's tenant (`TENANT_ID`) and finds its service principal there.
-2. **`preflight`**: on each subscription, checks whether you can assign roles (`Microsoft.Authorization/roleAssignments/write`) and create custom roles (`Microsoft.Authorization/roleDefinitions/write`), and whether the app registration already has access.
+1. **`login`**: checks you're signed in to the app registration's tenant (`TENANT_ID`).
+2. **`preflight`**: finds the app registration's service principal in that tenant. Then, on each subscription, checks whether you can assign roles (`Microsoft.Authorization/roleAssignments/write`) and create custom roles (`Microsoft.Authorization/roleDefinitions/write`), and whether the app registration already has access.
 3. **`role`**: creates or updates the **Datadog Agent Installation** custom role, which allows only:
    - `Microsoft.Compute/virtualMachines/extensions/write`, `.../extensions/delete`, `.../runCommand/action`
    - `Microsoft.Compute/virtualMachines/read`, `.../extensions/read`, `.../instanceView/read`

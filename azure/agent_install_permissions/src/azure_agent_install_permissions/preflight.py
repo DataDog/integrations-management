@@ -45,7 +45,6 @@ LOGIN_URL = "https://login.microsoftonline.com"
 class ServicePrincipal:
     object_id: str
     display_name: str
-    tenant_id: str
 
 
 @dataclass(frozen=True)
@@ -78,20 +77,28 @@ def resolve_tenant_id(tenant: str) -> str:
     return tenant_id
 
 
-def find_service_principal(client_id: str, tenant: str) -> ServicePrincipal:
-    """Check the user is signed in to the app registration's tenant and find its service principal there.
+def check_tenant(tenant: str) -> str:
+    """Check the user is signed in to the app registration's tenant. Returns the tenant GUID.
 
     Raises:
         AzCliNotInstalledError, AzCliNotAuthenticatedError: If the user isn't signed in.
         TenantNotFoundError: If the configured tenant domain can't be resolved.
         WrongTenantError: If the user is signed in to another tenant.
-        ServicePrincipalNotFoundError: If the service principal isn't in the signed-in tenant.
-        ServicePrincipalAccessDeniedError: If the user can't read service principals in Entra ID.
-        ServicePrincipalLookupError: If the lookup fails for another reason.
     """
     tenant_id = json.loads(check_login())["tenantId"].lower()
     if resolve_tenant_id(tenant) != tenant_id:
         raise WrongTenantError(tenant, tenant_id)
+    return tenant_id
+
+
+def find_service_principal(client_id: str, tenant_id: str) -> ServicePrincipal:
+    """Find the app registration's service principal in the signed-in tenant.
+
+    Raises:
+        ServicePrincipalNotFoundError: If the service principal isn't in the signed-in tenant.
+        ServicePrincipalAccessDeniedError: If the user can't read service principals in Entra ID.
+        ServicePrincipalLookupError: If the lookup fails for another reason.
+    """
     try:
         sp = execute_json(
             Cmd(["az", "ad", "sp", "show"])
@@ -108,7 +115,7 @@ def find_service_principal(client_id: str, tenant: str) -> ServicePrincipal:
         raise ServicePrincipalLookupError(client_id, describe_error(e)) from e
     if not sp:
         raise ServicePrincipalNotFoundError(client_id, tenant_id)
-    return ServicePrincipal(object_id=sp["id"], display_name=sp.get("displayName") or client_id, tenant_id=tenant_id)
+    return ServicePrincipal(object_id=sp["id"], display_name=sp.get("displayName") or client_id)
 
 
 def _applies_to_subscription(assignment_scope: str, subscription_scope: str) -> bool:

@@ -29,6 +29,7 @@ from azure_agent_install_permissions.errors import (
     NoUsableSubscriptionError,
     RoleSetupError,
     RoleWriteDeniedError,
+    ServicePrincipalNotFoundError,
 )
 from azure_agent_install_permissions.main import (
     HTTP_TIMEOUT_SECONDS,
@@ -71,7 +72,8 @@ class Flow:
 
     def run(self):
         with (
-            patch(f"{MODULE}.find_service_principal", return_value=ServicePrincipal("sp", "Datadog", "tenant")),
+            patch(f"{MODULE}.check_tenant", return_value="tenant"),
+            patch(f"{MODULE}.find_service_principal", return_value=ServicePrincipal("sp", "Datadog")),
             patch(f"{MODULE}.check_subscriptions", return_value=self.access),
             patch(f"{MODULE}.ensure_custom_role", self.ensure_custom_role),
             patch(f"{MODULE}.assign_roles", self.assign_roles),
@@ -113,7 +115,7 @@ def test_happy_path_grants_custom_role():
     )
     assert flow.final("done")[0] == Status.FINISHED
     assert [s for s in dict.fromkeys(flow.reported_steps())] == ["login", "preflight", "role", "assign", "done"]
-    assert flow.message("login") == "Signed in to Azure tenant tenant and found app registration Datadog"
+    assert flow.message("login") == "Signed in to Azure tenant tenant"
     assert flow.message("preflight") == "You can grant access on 2 of 2 subscriptions"
     assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
     assert flow.message("assign") == "Granted on 2 of 2 subscriptions."
@@ -403,3 +405,17 @@ def test_main_still_rejects_missing_settings(monkeypatch):
         socket.setdefaulttimeout(previous)
     assert exit_.value.code == 1
     run_.assert_not_called()
+
+
+def test_app_registration_problems_are_reported_on_preflight():
+    flow = Flow({SUB_A: CAN_CREATE})
+    with (
+        patch(f"{MODULE}.check_tenant", return_value="tenant"),
+        patch(f"{MODULE}.find_service_principal", side_effect=ServicePrincipalNotFoundError("client", "tenant")),
+        pytest.raises(ServicePrincipalNotFoundError),
+    ):
+        run(_config([SUB_A]), flow.reporter, confirm=flow.confirm)
+
+    assert flow.final("login")[0] == Status.FINISHED
+    assert flow.final("preflight")[0] == Status.USER_ACTIONABLE_ERROR
+    assert "wasn't found" in flow.message("preflight")

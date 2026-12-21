@@ -29,6 +29,7 @@ from azure_agent_install_permissions.preflight import (
     SubscriptionAccess,
     check_subscription,
     check_subscriptions,
+    check_tenant,
     find_service_principal,
     get_existing_role,
     resolve_tenant_id,
@@ -80,37 +81,35 @@ def test_resolve_tenant_id_unexpected_issuer(_request):
 
 
 @pytest.mark.parametrize("configured", [TENANT, TENANT.upper()])
-@patch(f"{MODULE}.execute_json")
 @patch(f"{MODULE}.check_login")
-def test_find_service_principal(check_login, execute_json, configured):
+def test_check_tenant(check_login, configured):
     check_login.return_value = json.dumps({"tenantId": TENANT})
-    execute_json.return_value = {"id": "sp-object-id", "displayName": "Datadog"}
-    assert find_service_principal("client", configured) == ServicePrincipal("sp-object-id", "Datadog", TENANT)
+    assert check_tenant(configured) == TENANT
 
 
 @patch(f"{MODULE}.request", return_value=_openid_issuer(TENANT))
-@patch(f"{MODULE}.execute_json")
 @patch(f"{MODULE}.check_login")
-def test_find_service_principal_with_a_tenant_domain(check_login, execute_json, _request):
+def test_check_tenant_with_a_tenant_domain(check_login, _request):
     check_login.return_value = json.dumps({"tenantId": TENANT})
-    execute_json.return_value = {"id": "sp-object-id", "displayName": "Datadog"}
-    assert find_service_principal("client", "contoso.onmicrosoft.com").tenant_id == TENANT
+    assert check_tenant("contoso.onmicrosoft.com") == TENANT
 
 
-@patch(f"{MODULE}.execute_json")
 @patch(f"{MODULE}.check_login")
-def test_find_service_principal_signed_in_to_another_tenant(check_login, execute_json):
+def test_check_tenant_signed_in_to_another_tenant(check_login):
     check_login.return_value = json.dumps({"tenantId": "55555555-5555-5555-5555-555555555555"})
     with pytest.raises(WrongTenantError) as e:
-        find_service_principal("client", TENANT)
+        check_tenant(TENANT)
     assert f"az login --tenant {TENANT}" in e.value.user_action_message
-    execute_json.assert_not_called()
 
 
 @patch(f"{MODULE}.execute_json")
-@patch(f"{MODULE}.check_login")
-def test_find_service_principal_missing_from_the_tenant(check_login, execute_json):
-    check_login.return_value = json.dumps({"tenantId": TENANT})
+def test_find_service_principal(execute_json):
+    execute_json.return_value = {"id": "sp-object-id", "displayName": "Datadog"}
+    assert find_service_principal("client", TENANT) == ServicePrincipal("sp-object-id", "Datadog")
+
+
+@patch(f"{MODULE}.execute_json")
+def test_find_service_principal_missing_from_the_tenant(execute_json):
     execute_json.side_effect = RuntimeError("Service principal 'client' doesn't exist")
     with pytest.raises(ServicePrincipalNotFoundError) as e:
         find_service_principal("client", TENANT)
@@ -129,9 +128,7 @@ def test_find_service_principal_missing_from_the_tenant(check_login, execute_jso
     ids=["denied", "other"],
 )
 @patch(f"{MODULE}.execute_json")
-@patch(f"{MODULE}.check_login")
-def test_find_service_principal_other_failures(check_login, execute_json, error, expected):
-    check_login.return_value = json.dumps({"tenantId": TENANT})
+def test_find_service_principal_other_failures(execute_json, error, expected):
     execute_json.side_effect = error
     with pytest.raises(expected) as e:
         find_service_principal("client", TENANT)
