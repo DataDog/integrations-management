@@ -26,6 +26,8 @@ from azure_agent_install_permissions.errors import (
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
     NoUsableSubscriptionError,
+    RoleSetupError,
+    RoleWriteDeniedError,
 )
 from azure_agent_install_permissions.main import HTTP_TIMEOUT_SECONDS, _validate_datadog_keys, main, run
 from azure_agent_install_permissions.preflight import ServicePrincipal, SubscriptionAccess
@@ -114,7 +116,7 @@ def test_already_assigned_subscription_is_skipped():
     results = flow.run()
 
     assert flow.targets() == {SUB_B: CUSTOM_ROLE_NAME}
-    flow.ensure_custom_role.assert_called_once_with([SUB_B])
+    flow.ensure_custom_role.assert_called_once_with([SUB_B, SUB_A])
     assert results[SUB_A] == AssignmentResult(ALREADY_ASSIGNED, CUSTOM_ROLE_NAME)
 
 
@@ -221,12 +223,76 @@ def test_every_assignment_failing_is_an_error():
     assert "done" not in flow.reported_steps()
 
 
+def test_role_failure_with_nothing_else_stops():
+    flow = Flow({SUB_A: CAN_CREATE})
+    flow.ensure_custom_role.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
+    with pytest.raises(RoleSetupError):
+        flow.run()
+    assert flow.final("role")[0] == Status.USER_ACTIONABLE_ERROR
+    flow.assign_roles.assert_not_called()
+
+
 def test_unexpected_error_marks_step_failed():
     flow = Flow({SUB_A: CAN_CREATE})
-    flow.ensure_custom_role.side_effect = RuntimeError("boom")
-    with pytest.raises(RuntimeError):
+    flow.assign_roles.side_effect = ValueError("boom")
+    with pytest.raises(ValueError):
         flow.run()
-    assert flow.final("role")[0] == Status.FAILED
+    assert flow.final("assign")[0] == Status.FAILED
+
+
+def test_drift_is_repaired_when_every_subscription_already_has_the_role():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)}, role_result="updated")
+    results = flow.run()
+
+    flow.ensure_custom_role.assert_called_once_with([SUB_A])
+    assert flow.final("role")[1]["custom_role"]["result"] == "updated"
+    assert results[SUB_A].result == ALREADY_ASSIGNED
+    flow.assign_roles.assert_called_once_with({}, "sp")
+
+
+def test_drift_is_not_repaired_where_the_user_cannot_write_the_role():
+    flow = Flow({SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME)})
+    flow.run()
+    flow.ensure_custom_role.assert_not_called()
+
+
+@pytest.mark.parametrize("answer, expected", [(True, GRANTED), (False, FAILED)])
+def test_role_write_denied_offers_vm_contributor(answer, expected):
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)}, confirm=answer)
+    flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
+    results = flow.run()
+
+    flow.confirm.assert_called_once_with([SUB_A])
+    assert results[SUB_A].result == expected
+    assert results[SUB_B].result == ALREADY_ASSIGNED
+    if answer:
+        assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+        assert flow.final("role")[0] == Status.WARN
+    assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_role_write_denied_while_repairing_drift_only_warns():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)})
+    flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
+    results = flow.run()
+
+    flow.confirm.assert_not_called()
+    assert flow.final("role")[0] == Status.WARN
+    assert results[SUB_A].result == ALREADY_ASSIGNED
+    assert flow.final("done")[0] == Status.FINISHED
+
+
+def test_role_failure_still_finishes_when_another_subscription_has_access():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: SubscriptionAccess(False, False, FALLBACK_ROLE_NAME)})
+    flow.ensure_custom_role.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
+    results = flow.run()
+
+    assert flow.final("role")[0] == Status.WARN
+    assert results[SUB_A].result == FAILED
+    assert "InternalServerError: boom" in results[SUB_A].error
+    assert results[SUB_B].result == ALREADY_ASSIGNED
+    assert flow.final("assign")[0] == Status.WARN
+    assert flow.final("done")[0] == Status.FINISHED
 
 
 def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):

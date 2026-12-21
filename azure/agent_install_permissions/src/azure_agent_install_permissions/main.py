@@ -27,7 +27,15 @@ from .constants import (
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
 )
-from .errors import FallbackDeclinedError, NoSubscriptionGrantedError, NoUsableSubscriptionError
+from .errors import (
+    CustomRoleNameConflictError,
+    FallbackDeclinedError,
+    NoSubscriptionGrantedError,
+    NoUsableSubscriptionError,
+    RoleSetupError,
+    RoleWriteDeniedError,
+    describe_error,
+)
 from .preflight import SubscriptionAccess, check_subscriptions, find_service_principal
 from .reporter import Reporter, Step
 from .role import confirm_fallback, ensure_custom_role
@@ -67,20 +75,41 @@ def run(
     custom_subs = [s for s in needs_grant if access[s].can_create_roles]
     fallback_subs = [s for s in needs_grant if not access[s].can_create_roles]
     already_assigned = [s for s, a in access.items() if a.existing_role]
+    # Subscriptions that already hold the custom role are included so a run also repairs a drifted definition.
+    role_subs = custom_subs + [
+        s for s, a in access.items() if a.existing_role == CUSTOM_ROLE_NAME and a.can_create_roles
+    ]
+    role_failures: dict[str, str] = {}
 
     with reporter.step(Step.ROLE) as outcome:
+        role_error: Optional[Exception] = None
+        if role_subs:
+            try:
+                custom = ensure_custom_role(role_subs)
+                outcome.metadata["custom_role"] = {
+                    "name": CUSTOM_ROLE_NAME,
+                    "role_definition_id": custom.role_definition_id,
+                    "result": custom.result,
+                    "subscriptions": role_subs,
+                }
+                reporter.success(f"{CUSTOM_ROLE_NAME} role {custom.result}")
+            except RoleWriteDeniedError as e:
+                if custom_subs:
+                    reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
+                    fallback_subs = custom_subs + fallback_subs
+                    custom_subs = []
+                else:
+                    role_error = e
+            except Exception as e:
+                role_error = e
+
+        if role_error:
+            reason = _role_failure_reason(role_error)
+            reporter.error(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}")
+            role_failures = {s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in custom_subs}
+            custom_subs = []
+
         fallback_accepted = bool(fallback_subs) and confirm(fallback_subs)
-        if fallback_subs and not fallback_accepted and not custom_subs and not already_assigned:
-            raise FallbackDeclinedError(fallback_subs)
-        if custom_subs:
-            custom = ensure_custom_role(custom_subs)
-            outcome.metadata["custom_role"] = {
-                "name": CUSTOM_ROLE_NAME,
-                "role_definition_id": custom.role_definition_id,
-                "result": custom.result,
-                "subscriptions": custom_subs,
-            }
-            reporter.success(f"{CUSTOM_ROLE_NAME} role {custom.result}")
         if fallback_accepted:
             outcome.metadata["fallback_role"] = {
                 "name": FALLBACK_ROLE_NAME,
@@ -88,6 +117,14 @@ def run(
                 "subscriptions": fallback_subs,
             }
             reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
+        if not custom_subs and not fallback_accepted and not already_assigned:
+            if role_error:
+                if isinstance(role_error, UserActionRequiredError):
+                    raise role_error
+                raise RoleSetupError(_role_failure_reason(role_error)) from role_error
+            raise FallbackDeclinedError(fallback_subs)
+        if role_error or fallback_accepted:
+            outcome.status = Status.WARN
         if not needs_grant:
             reporter.success("Datadog already has access on every subscription it can be given access on")
 
@@ -96,7 +133,9 @@ def run(
         if fallback_accepted:
             targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
         assigned = assign_roles(targets, sp.object_id)
-        results = {sub: _result_for(sub, access[sub], assigned.get(sub)) for sub in config.subscriptions}
+        results = {
+            sub: _result_for(sub, access[sub], assigned.get(sub), role_failures.get(sub)) for sub in config.subscriptions
+        }
         outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
         _print_results(reporter, results)
 
@@ -110,16 +149,28 @@ def run(
     return results
 
 
-def _result_for(sub: str, access: SubscriptionAccess, assigned: Optional[AssignmentResult]) -> AssignmentResult:
+def _result_for(
+    sub: str, access: SubscriptionAccess, assigned: Optional[AssignmentResult], role_failure: Optional[str] = None
+) -> AssignmentResult:
     if assigned:
         return assigned
     if access.existing_role:
         return AssignmentResult(ALREADY_ASSIGNED, access.existing_role)
     if access.error:
         return AssignmentResult(FAILED, None, access.error)
+    if role_failure:
+        return AssignmentResult(FAILED, CUSTOM_ROLE_NAME, role_failure)
     if not access.can_assign_roles:
         return AssignmentResult(FAILED, None, NO_ASSIGN_REASON)
     return AssignmentResult(FAILED, None, DECLINED_REASON)
+
+
+def _role_failure_reason(e: Exception) -> str:
+    if isinstance(e, RoleWriteDeniedError):
+        return "Azure denied writing it"
+    if isinstance(e, CustomRoleNameConflictError):
+        return f"another custom role is already named {CUSTOM_ROLE_NAME}"
+    return describe_error(e)
 
 
 def _print_access(reporter: Reporter, access: dict[str, SubscriptionAccess]) -> None:

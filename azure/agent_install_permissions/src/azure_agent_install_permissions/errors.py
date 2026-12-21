@@ -92,6 +92,15 @@ class CustomRoleNameConflictError(UserActionRequiredError):
         )
 
 
+class RoleSetupError(UserActionRequiredError):
+    def __init__(self, reason: str):
+        super().__init__(
+            f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}",
+            f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}. "
+            "Generate a new command in Datadog and run it to try again.",
+        )
+
+
 class RoleWriteDeniedError(Exception):
     """Azure denied writing the custom role, e.g. because of a deny assignment or a scope the user can't write."""
 
