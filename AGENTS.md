@@ -4,10 +4,11 @@ These instructions apply to AI coding assistants (Claude Code, Cursor, etc.) wor
 
 ## Repo shape
 
-This repo holds six self-contained Python packages, three per cloud:
+This repo holds seven self-contained Python packages:
 
 | Path                              | What it builds                                       |
 |-----------------------------------|------------------------------------------------------|
+| `azure/agent_install_permissions` | `azure_agent_install_permissions.pyz`                |
 | `azure/agentless`                 | `azure_agentless_setup.pyz`                          |
 | `azure/integration_quickstart`    | `azure_app_registration_quickstart.pyz`, `azure_log_forwarding_quickstart.pyz` |
 | `azure/logging_install`           | `azure_logging_install.pyz` + bicep JSONs            |
