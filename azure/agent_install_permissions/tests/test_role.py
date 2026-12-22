@@ -7,8 +7,8 @@ import shlex
 from unittest.mock import MagicMock, patch
 
 import pytest
+from az_shared.errors import AccessError, RateLimitExceededError, RefreshTokenError
 
-from az_shared.errors import AccessError, RateLimitExceededError
 from azure_agent_install_permissions.constants import (
     CUSTOM_ROLE_ACTIONS,
     CUSTOM_ROLE_DESCRIPTION,
@@ -50,10 +50,10 @@ def _put_body(execute: MagicMock) -> dict:
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition", return_value=None)
+@patch(f"{MODULE}.get_role_definition", return_value=None)
 def test_creates_role(_find, execute, wait):
     result = ensure_custom_role([SUB_A, SUB_B])
-    assert result.result == "created"
+    assert result == "created"
     body = _put_body(execute)["properties"]
     assert body["roleName"] == CUSTOM_ROLE_NAME
     assert body["description"] == CUSTOM_ROLE_DESCRIPTION
@@ -69,11 +69,11 @@ def test_creates_role(_find, execute, wait):
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition")
+@patch(f"{MODULE}.get_role_definition")
 def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
     find.return_value = _definition([f"/subscriptions/{SUB_OLD}", f"/subscriptions/{SUB_A.upper()}"])
     result = ensure_custom_role([SUB_A, SUB_B])
-    assert result.result == "updated"
+    assert result == "updated"
     assert _put_body(execute)["properties"]["assignableScopes"] == [
         f"/subscriptions/{SUB_OLD}",
         f"/subscriptions/{SUB_A.upper()}",
@@ -83,25 +83,25 @@ def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition")
+@patch(f"{MODULE}.get_role_definition")
 def test_updates_role_with_outdated_actions(find, execute, _wait):
     find.return_value = _definition([f"/subscriptions/{SUB_A}"], actions=CUSTOM_ROLE_ACTIONS[:3])
-    assert ensure_custom_role([SUB_A]).result == "updated"
+    assert ensure_custom_role([SUB_A]) == "updated"
     assert _put_body(execute)["properties"]["permissions"][0]["actions"] == CUSTOM_ROLE_ACTIONS
 
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition")
+@patch(f"{MODULE}.get_role_definition")
 def test_unchanged_role_is_not_written(find, execute, wait):
     find.return_value = _definition([f"/subscriptions/{SUB_A}", f"/subscriptions/{SUB_B}"])
-    assert ensure_custom_role([SUB_A]).result == "unchanged"
+    assert ensure_custom_role([SUB_A]) == "unchanged"
     execute.assert_not_called()
     wait.assert_not_called()
 
 
 @patch(f"{MODULE}.execute", side_effect=RuntimeError("stderr: (RoleDefinitionWithSameNameExists) taken"))
-@patch(f"{MODULE}.find_role_definition", return_value=None)
+@patch(f"{MODULE}.get_role_definition", return_value=None)
 def test_name_conflict(_find, _execute):
     with pytest.raises(CustomRoleNameConflictError):
         ensure_custom_role([SUB_A])
@@ -112,7 +112,11 @@ def test_name_conflict(_find, _execute):
     [
         {"roleName": "Renamed"},
         {"description": "Old description"},
-        {"permissions": [{"actions": CUSTOM_ROLE_ACTIONS, "dataActions": ["Microsoft.Compute/virtualMachines/login/action"]}]},
+        {
+            "permissions": [
+                {"actions": CUSTOM_ROLE_ACTIONS, "dataActions": ["Microsoft.Compute/virtualMachines/login/action"]}
+            ]
+        },
         {"permissions": [{"actions": CUSTOM_ROLE_ACTIONS, "notDataActions": ["x"]}]},
         {"permissions": [{"actions": CUSTOM_ROLE_ACTIONS, "notActions": ["x"]}]},
     ],
@@ -120,16 +124,16 @@ def test_name_conflict(_find, _execute):
 )
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition")
+@patch(f"{MODULE}.get_role_definition")
 def test_updates_role_with_any_drift(find, execute, _wait, drift):
     find.return_value = _definition([f"/subscriptions/{SUB_A}"], **drift)
-    assert ensure_custom_role([SUB_A]).result == "updated"
+    assert ensure_custom_role([SUB_A]) == "updated"
     assert _put_body(execute)["properties"] == _definition([f"/subscriptions/{SUB_A}"])["properties"] | {
         "type": "CustomRole"
     }
 
 
-@patch(f"{MODULE}.find_role_definition", return_value=None)
+@patch(f"{MODULE}.get_role_definition", return_value=None)
 @patch(f"{MODULE}.execute", side_effect=AccessError("(AuthorizationFailed) denied"))
 def test_write_denied(_execute, _find):
     with pytest.raises(RoleWriteDeniedError):
@@ -184,9 +188,9 @@ def test_wait_for_role_definition_returns_what_is_still_missing_after_the_timeou
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[SUB_B])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.find_role_definition", return_value=None)
+@patch(f"{MODULE}.get_role_definition", return_value=None)
 def test_role_slow_to_appear_only_warns(_find, _execute, _wait, capsys):
-    assert ensure_custom_role([SUB_A, SUB_B]).result == "created"
+    assert ensure_custom_role([SUB_A, SUB_B]) == "created"
     assert f"isn't visible yet on {SUB_B}. Trying to grant it anyway." in capsys.readouterr().out
 
 
@@ -206,3 +210,15 @@ def test_confirm_fallback(answer, expected, capsys):
     assert SUB_A in out
     assert "deleting" in out
     assert prompts[0].rstrip().endswith("[y/N]")
+
+
+@patch(f"{MODULE}.get_role_definition")
+def test_wait_treats_a_failed_read_as_not_visible_yet(get_role_definition):
+    get_role_definition.side_effect = [RateLimitExceededError("throttled"), {"name": "role"}]
+    assert wait_for_role_definition([SUB_A], sleep=lambda _: None) == []
+
+
+@patch(f"{MODULE}.get_role_definition", side_effect=RefreshTokenError("AADSTS700082"))
+def test_wait_stops_when_the_sign_in_expired(_get_role_definition):
+    with pytest.raises(RefreshTokenError):
+        wait_for_role_definition([SUB_A], sleep=lambda _: None)

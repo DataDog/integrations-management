@@ -3,8 +3,8 @@
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
 
 import pytest
-
 from az_shared.errors import InputParamValidationError
+
 from azure_agent_install_permissions.config import parse_config, parse_subscriptions
 
 SUB_A = "11111111-1111-1111-1111-111111111111"

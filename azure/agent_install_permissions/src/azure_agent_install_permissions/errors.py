@@ -4,13 +4,21 @@
 
 import re
 
-from az_shared.errors import AccessError, RateLimitExceededError, UserActionRequiredError
+from az_shared.errors import (
+    AccessError,
+    InteractiveAuthenticationRequiredError,
+    RateLimitExceededError,
+    RefreshTokenError,
+    UserActionRequiredError,
+)
 
 from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
 ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command."
 RETRY_HINT = "Fix these reasons. Then generate a new command in Datadog and run it."
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
+# The Azure sign-in itself is unusable, so every other subscription would fail the same way.
+SIGN_IN_ERRORS = (RefreshTokenError, InteractiveAuthenticationRequiredError)
 
 
 def format_failures(failures: dict[str, str]) -> str:
@@ -22,7 +30,8 @@ class ServicePrincipalNotFoundError(UserActionRequiredError):
         super().__init__(
             f"Service principal for client ID {client_id} not found in tenant {tenant_id}",
             f"The app registration {client_id} wasn't found in the Azure tenant you're signed in to ({tenant_id}). "
-            "Sign in to the tenant that holds it with `az login --tenant <tenant ID>`. Then generate a new command in Datadog and run it.",
+            "Sign in to the tenant that holds it with `az login --tenant <tenant ID>`. "
+            "Then generate a new command in Datadog and run it.",
         )
 
 
@@ -66,8 +75,8 @@ class NoSubscriptionsError(UserActionRequiredError):
     def __init__(self):
         super().__init__(
             "No subscriptions to grant access on",
-            "Datadog didn't send any subscriptions for this app registration. "
-            "Then generate a new command in Datadog and run it.",
+            "Datadog doesn't monitor any subscriptions for this app registration yet. "
+            "Add them in the Datadog Azure integration. Then generate a new command in Datadog and run it.",
         )
 
 
@@ -151,6 +160,11 @@ def _azure_error_text(e: BaseException) -> str:
     if "\nstderr:" in text:
         text = text.split("\nstderr:", 1)[1]
     return re.split(r"\n(?:az version:|Could not retrieve 'az version')", text)[0]
+
+
+def page_message(e: UserActionRequiredError) -> str:
+    """The error's guidance without the raw Azure CLI output the shared errors append to it."""
+    return e.user_action_message.split("\n\nError Details:", 1)[0]
 
 
 def describe_error(e: BaseException, denied: str = "you don't have permission to do this") -> str:

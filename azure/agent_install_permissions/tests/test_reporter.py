@@ -7,8 +7,8 @@ from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
 import pytest
-
 from az_shared.script_status import Status
+
 from azure_agent_install_permissions.reporter import WORKFLOW_TYPE, PageStatusReporter, Reporter, Step
 
 

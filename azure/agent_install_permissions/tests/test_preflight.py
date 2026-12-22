@@ -8,6 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import pytest
+from az_shared.errors import RefreshTokenError
 
 from azure_agent_install_permissions.constants import (
     CUSTOM_ROLE_ID,
@@ -120,7 +121,9 @@ def test_find_service_principal_missing_from_the_tenant(execute_json):
     "error, expected",
     [
         (
-            RuntimeError("stderr: ERROR: Insufficient privileges to complete the operation. Authorization_RequestDenied"),
+            RuntimeError(
+                "stderr: ERROR: Insufficient privileges to complete the operation. Authorization_RequestDenied"
+            ),
             ServicePrincipalAccessDeniedError,
         ),
         (RuntimeError("stderr: ERROR: (Weird) odd"), ServicePrincipalLookupError),
@@ -155,7 +158,10 @@ def test_get_existing_role(execute_json, assignments, expected):
 
 
 @patch(f"{MODULE}.get_existing_role", return_value=None)
-@patch(f"{MODULE}.get_permissions", return_value=[Permission(["*/read", "Microsoft.Authorization/roleAssignments/write"], [])])
+@patch(
+    f"{MODULE}.get_permissions",
+    return_value=[Permission(["*/read", "Microsoft.Authorization/roleAssignments/write"], [])],
+)
 def test_check_subscription(_get_permissions, _get_existing_role):
     assert check_subscription(SUB, "sp") == SubscriptionAccess(True, False, None)
 
@@ -186,3 +192,9 @@ def test_check_subscription_existing_role_unreadable(_get_permissions, _get_exis
 @patch(f"{MODULE}.check_subscription", side_effect=lambda s, _p: SubscriptionAccess(s == "b", False, None))
 def test_check_subscriptions_keeps_order(_check):
     assert list(check_subscriptions(["c", "a", "b"], "sp")) == ["c", "a", "b"]
+
+
+@patch(f"{MODULE}.get_permissions", side_effect=RefreshTokenError("AADSTS700082"))
+def test_an_expired_sign_in_ends_the_check_instead_of_failing_each_subscription(_get_permissions):
+    with pytest.raises(RefreshTokenError):
+        check_subscriptions([SUB], "sp")

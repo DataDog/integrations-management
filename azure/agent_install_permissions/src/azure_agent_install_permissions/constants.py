@@ -4,6 +4,8 @@
 
 ARM_URL = "https://management.azure.com"
 AUTHORIZATION_API_VERSION = "2022-04-01"
+# Each worker runs an `az` process (100 MB+), and ARM throttles bursts.
+MAX_AZ_WORKERS = 8
 
 CUSTOM_ROLE_NAME = "Datadog Agent Installation"
 # Fixed so every run finds and updates the same role definition. IDs only need to be unique within a tenant.

@@ -14,9 +14,9 @@ from typing import Any, Optional
 from urllib.error import URLError
 
 from az_shared.errors import UserActionRequiredError
-
-from .errors import TRY_AGAIN_HINT, describe_error
 from az_shared.script_status import Status, StatusReporter
+
+from .errors import TRY_AGAIN_HINT, describe_error, page_message
 
 WORKFLOW_TYPE = "azure-agent-install-permissions"
 
@@ -101,13 +101,15 @@ class Reporter:
         try:
             yield outcome
         except UserActionRequiredError as e:
-            self._report(step, Status.USER_ACTIONABLE_ERROR, e.user_action_message, outcome.metadata)
+            self._report(step, Status.USER_ACTIONABLE_ERROR, page_message(e), outcome.metadata)
             raise
         except KeyboardInterrupt:
             self._report(step, Status.CANCELLED, f"Cancelled before finishing. {TRY_AGAIN_HINT}", outcome.metadata)
             raise
         except Exception as e:
-            self._report(step, Status.FAILED, f"Something went wrong: {describe_error(e)}. {TRY_AGAIN_HINT}", outcome.metadata)
+            self._report(
+                step, Status.FAILED, f"Something went wrong: {describe_error(e)}. {TRY_AGAIN_HINT}", outcome.metadata
+            )
             raise
         else:
             self._report(step, outcome.status, outcome.message or f"{STEP_TITLES[step]}: done", outcome.metadata)

@@ -15,6 +15,7 @@ from az_shared.execute_cmd import execute_json
 from common.requests import request
 from common.shell import Cmd
 
+from .config import GUID_PATTERN
 from .constants import (
     ARM_URL,
     ASSIGN_ROLES_ACTION,
@@ -24,9 +25,10 @@ from .constants import (
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
+    MAX_AZ_WORKERS,
 )
-from .config import GUID_PATTERN
 from .errors import (
+    SIGN_IN_ERRORS,
     ServicePrincipalAccessDeniedError,
     ServicePrincipalLookupError,
     ServicePrincipalNotFoundError,
@@ -36,7 +38,6 @@ from .errors import (
 )
 from .permissions import allows, get_permissions
 
-MAX_WORKERS = 10
 INVALID_SUBSCRIPTION_REASON = "not a valid subscription ID"
 LOGIN_URL = "https://login.microsoftonline.com"
 
@@ -106,6 +107,8 @@ def find_service_principal(client_id: str, tenant_id: str) -> ServicePrincipal:
             .param("--query", "{id:id, displayName:displayName}")
             .param("--output", "json")
         )
+    except SIGN_IN_ERRORS:
+        raise
     except Exception as e:
         text = str(e)
         if "Authorization_RequestDenied" in text or "Insufficient privileges" in text:
@@ -145,10 +148,13 @@ def get_existing_role(subscription_id: str, principal_id: str) -> Optional[str]:
 
 
 def check_subscription(subscription_id: str, principal_id: str) -> SubscriptionAccess:
+    """Check one subscription. Failures are returned, except an unusable sign-in, which would fail them all."""
     if not GUID_PATTERN.match(subscription_id):
         return SubscriptionAccess(False, False, None, INVALID_SUBSCRIPTION_REASON)
     try:
         permissions = get_permissions(f"/subscriptions/{subscription_id}")
+    except SIGN_IN_ERRORS:
+        raise
     except Exception as e:
         reason = describe_error(e, denied="you can't read your permissions on this subscription")
         return SubscriptionAccess(False, False, None, reason)
@@ -165,6 +171,6 @@ def check_subscription(subscription_id: str, principal_id: str) -> SubscriptionA
 
 def check_subscriptions(subscriptions: list[str], principal_id: str) -> dict[str, SubscriptionAccess]:
     """Check every subscription in parallel. Keeps the input order."""
-    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_WORKERS) or 1) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_AZ_WORKERS) or 1) as executor:
         results = list(executor.map(lambda s: check_subscription(s, principal_id), subscriptions))
     return dict(zip(subscriptions, results))

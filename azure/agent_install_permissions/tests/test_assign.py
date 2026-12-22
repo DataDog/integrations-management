@@ -5,13 +5,13 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
-
 from az_shared.errors import AccessError
+
 from azure_agent_install_permissions.assign import (
     ALREADY_ASSIGNED,
+    DENIED_REASON,
     FAILED,
     GRANTED,
-    DENIED_REASON,
     ROLE_NOT_READY_RETRIES,
     AssignmentResult,
     AssignmentTarget,

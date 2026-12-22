@@ -7,7 +7,6 @@
 import json
 import sys
 import time
-from dataclasses import dataclass
 from typing import Callable, Optional
 
 from az_shared.errors import AccessError
@@ -23,18 +22,12 @@ from .constants import (
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_NAME,
 )
-from .errors import CustomRoleNameConflictError, RoleWriteDeniedError
+from .errors import SIGN_IN_ERRORS, CustomRoleNameConflictError, RoleWriteDeniedError
 
 ROLE_READY_TIMEOUT_SECONDS = 120
 ROLE_READY_POLL_SECONDS = 5
 NAME_CONFLICT_ERROR = "RoleDefinitionWithSameNameExists"
 ROLE_NOT_FOUND_ERROR = "RoleDefinitionDoesNotExist"
-
-
-@dataclass(frozen=True)
-class CustomRoleResult:
-    role_definition_id: str
-    result: str  # created, updated or unchanged
 
 
 def _role_definition_url(scope: str = "") -> str:
@@ -60,11 +53,6 @@ def get_role_definition(subscription_id: Optional[str] = None) -> Optional[dict]
     if not isinstance(definition, dict):
         raise RuntimeError(f"Unexpected response when reading the {CUSTOM_ROLE_NAME} role: {definition!r}")
     return definition
-
-
-def find_role_definition() -> Optional[dict]:
-    """Find the custom role if an earlier run created it, whichever subscriptions it's assignable on."""
-    return get_role_definition()
 
 
 def _role_definition_body(assignable_scopes: list[str]) -> dict:
@@ -115,6 +103,16 @@ def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> 
         raise
 
 
+def _is_role_visible(subscription_id: str) -> bool:
+    try:
+        return bool(get_role_definition(subscription_id))
+    except SIGN_IN_ERRORS:
+        raise
+    except Exception:
+        # The role is already written, so a failed read (e.g. throttling) only means it isn't confirmed yet.
+        return False
+
+
 def wait_for_role_definition(
     subscriptions: list[str], sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic
 ) -> list[str]:
@@ -125,23 +123,24 @@ def wait_for_role_definition(
     deadline = clock() + ROLE_READY_TIMEOUT_SECONDS
     pending = list(subscriptions)
     while True:
-        pending = [s for s in pending if not get_role_definition(s)]
+        pending = [s for s in pending if not _is_role_visible(s)]
         if not pending or clock() >= deadline:
             return pending
         sleep(ROLE_READY_POLL_SECONDS)
 
 
-def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> CustomRoleResult:
+def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> str:
     """Create the custom role, or update it so it has exactly our actions and can be assigned on these subscriptions.
 
     Existing assignable scopes are kept, so a run never takes the role away from subscriptions an earlier run covered.
+    Returns "created", "updated" or "unchanged".
 
     Raises:
         RoleWriteDeniedError: If Azure denies writing the role, even though the permission check allowed it.
         CustomRoleNameConflictError: If another custom role already has our role's name.
     """
     wanted = [f"/subscriptions/{s}" for s in subscriptions]
-    existing = find_role_definition()
+    existing = get_role_definition()
     if existing:
         scopes = list((existing.get("properties") or {}).get("assignableScopes") or [])
         known = {s.lower() for s in scopes}
@@ -156,9 +155,12 @@ def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] 
         pending = wait_for_role_definition(subscriptions, sleep=sleep)
         if pending:
             # Assigning retries while the role propagates, so a slow subscription can still succeed.
-            print(f"    ⚠ The {CUSTOM_ROLE_NAME} role isn't visible yet on {', '.join(pending)}. Trying to grant it anyway.")
+            print(
+                f"    ⚠ The {CUSTOM_ROLE_NAME} role isn't visible yet on {', '.join(pending)}. "
+                "Trying to grant it anyway."
+            )
 
-    return CustomRoleResult(role_definition_id=CUSTOM_ROLE_ID, result=result)
+    return result
 
 
 def _read_answer(prompt: str) -> Optional[str]:

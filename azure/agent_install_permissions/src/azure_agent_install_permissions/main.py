@@ -9,8 +9,10 @@ Runs in Azure Cloud Shell as the signed-in user and reports progress to Datadog 
 
 import logging
 import os
+import signal
 import socket
 import sys
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from az_shared.errors import InputParamValidationError, UserActionRequiredError
@@ -28,6 +30,8 @@ from .constants import (
 )
 from .errors import (
     ADMIN_HINT,
+    RETRY_HINT,
+    SIGN_IN_ERRORS,
     CustomRoleNameConflictError,
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
@@ -38,17 +42,25 @@ from .errors import (
     describe_error,
     format_failures,
 )
-from .preflight import SubscriptionAccess, check_subscriptions, check_tenant, find_service_principal
-from .reporter import Reporter, Step
+from .preflight import ServicePrincipal, SubscriptionAccess, check_subscriptions, check_tenant, find_service_principal
+from .reporter import Reporter, Step, StepOutcome
 from .role import confirm_fallback, ensure_custom_role
 
-DECLINED_REASON = f"you can't create custom roles here and chose not to use {FALLBACK_ROLE_NAME}"
-NO_TERMINAL_REASON = (
-    f"you can't create custom roles here and there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
-)
+DECLINED = f"chose not to use {FALLBACK_ROLE_NAME}"
+NO_TERMINAL = f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
 NO_ASSIGN_REASON = "you can't assign roles here"
 HTTP_TIMEOUT_SECONDS = 10
-KEYS_UNVERIFIED_WARNING = "Couldn't verify your Datadog keys, so the Datadog page may not show progress. Setup continues."
+KEYS_UNVERIFIED_WARNING = (
+    "Couldn't verify your Datadog keys, so the Datadog page may not show progress. Setup continues."
+)
+
+
+@dataclass
+class RolePlan:
+    """The role to assign on each subscription that needs one, and why the others don't get one."""
+
+    targets: dict[str, AssignmentTarget] = field(default_factory=dict)
+    failures: dict[str, str] = field(default_factory=dict)
 
 
 def run(
@@ -60,163 +72,171 @@ def run(
         tenant_id = check_tenant(config.tenant_id)
         reporter.success(f"Signed in to tenant {tenant_id}")
         outcome.message = f"Signed in to Azure tenant {tenant_id}"
-
     with reporter.step(Step.PREFLIGHT) as outcome:
         sp = find_service_principal(config.client_id, tenant_id)
         reporter.success(f"Found app registration {sp.display_name} ({config.client_id})")
-        if not config.subscriptions:
-            raise NoSubscriptionsError()
-        access = check_subscriptions(config.subscriptions, sp.object_id)
-        outcome.metadata["subscriptions"] = {
-            sub: {
-                "can_assign_roles": a.can_assign_roles,
-                "can_create_roles": a.can_create_roles,
-                "existing_role": a.existing_role,
-            }
-            for sub, a in access.items()
-        }
-        _print_access(reporter, access)
-        if not any(a.existing_role or a.can_assign_roles for a in access.values()):
-            failures = {sub: _result_for(sub, a, None).error or "" for sub, a in access.items()}
-            needs_admin = any(not a.error and not a.can_assign_roles for a in access.values())
-            raise NoUsableSubscriptionError(failures, needs_admin)
-        usable = sum(1 for a in access.values() if a.existing_role or a.can_assign_roles)
-        outcome.message = f"You can grant access on {usable} of {len(access)} subscriptions"
+        access = _check_access(config.subscriptions, sp, reporter, outcome)
+    with reporter.step(Step.ROLE) as outcome:
+        plan = _prepare_role(access, confirm, reporter, outcome)
+    with reporter.step(Step.ASSIGN) as outcome:
+        results = _grant(access, plan, sp, reporter, outcome)
+    granted = sum(1 for r in results.values() if r.result != FAILED)
+    reporter.done(f"Datadog can install the Agent on VMs in {granted} subscription(s)")
+    return results
 
+
+def _check_access(
+    subscriptions: list[str], sp: ServicePrincipal, reporter: Reporter, outcome: StepOutcome
+) -> dict[str, SubscriptionAccess]:
+    """Check what the user can do on each subscription.
+
+    Raises:
+        NoSubscriptionsError, NoUsableSubscriptionError: If there's nothing this user can grant access on.
+    """
+    if not subscriptions:
+        raise NoSubscriptionsError()
+    access = check_subscriptions(subscriptions, sp.object_id)
+    outcome.metadata["subscriptions"] = {
+        sub: {
+            "can_assign_roles": a.can_assign_roles,
+            "can_create_roles": a.can_create_roles,
+            "existing_role": a.existing_role,
+        }
+        for sub, a in access.items()
+    }
+    _print_access(reporter, access)
+    usable = sum(1 for a in access.values() if a.existing_role or a.can_assign_roles)
+    if not usable:
+        needs_admin = any(not a.error for a in access.values())
+        raise NoUsableSubscriptionError({sub: a.error or NO_ASSIGN_REASON for sub, a in access.items()}, needs_admin)
+    outcome.message = f"You can grant access on {usable} of {len(access)} subscriptions"
+    return access
+
+
+def _prepare_role(
+    access: dict[str, SubscriptionAccess],
+    confirm: Callable[[list[str]], Optional[bool]],
+    reporter: Reporter,
+    outcome: StepOutcome,
+) -> RolePlan:
+    """Set up the custom role, and offer the built-in fallback where the user can't create it.
+
+    Raises:
+        CustomRoleNameConflictError, RoleSetupError, FallbackDeclinedError: If that leaves no subscription with access.
+    """
     needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
     custom_subs = [s for s in needs_grant if access[s].can_create_roles]
     fallback_subs = [s for s in needs_grant if not access[s].can_create_roles]
-    already_assigned = [s for s, a in access.items() if a.existing_role]
     # Subscriptions that already hold the custom role are included so a run also repairs a drifted definition.
     role_subs = custom_subs + [
         s for s, a in access.items() if a.existing_role == CUSTOM_ROLE_NAME and a.can_create_roles
     ]
-    role_failures: dict[str, str] = {}
+    plan = RolePlan()
+    warnings = []
+    role_error: Optional[UserActionRequiredError] = None
+    answer: Optional[bool] = None
 
-    with reporter.step(Step.ROLE) as outcome:
-        role_error: Optional[Exception] = None
-        if role_subs:
-            try:
-                custom = ensure_custom_role(role_subs)
-                outcome.metadata["custom_role"] = {
-                    "name": CUSTOM_ROLE_NAME,
-                    "role_definition_id": custom.role_definition_id,
-                    "result": custom.result,
-                    "subscriptions": role_subs,
-                }
-                reporter.success(f"{CUSTOM_ROLE_NAME} role {custom.result}")
-            except RoleWriteDeniedError:
-                if custom_subs:
-                    reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
-                    fallback_subs = custom_subs + fallback_subs
-                    custom_subs = []
-                else:
-                    # Every subscription that needs the role already holds it, so an update Azure won't let this
-                    # user write doesn't block anything.
-                    reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role; Datadog already holds it")
-            except Exception as e:
-                role_error = e
-
-        if role_error:
-            reason = _role_failure_reason(role_error)
+    if role_subs:
+        try:
+            result = ensure_custom_role(role_subs)
+        except RoleWriteDeniedError:
+            if custom_subs:
+                reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
+                fallback_subs = custom_subs + fallback_subs
+                custom_subs = []
+            else:
+                # Every subscription that needs the role already holds it, so an update Azure won't let this user
+                # write doesn't block anything.
+                reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role; Datadog already holds it")
+        except SIGN_IN_ERRORS:
+            raise
+        except Exception as e:
+            reason = _role_failure_reason(e)
+            role_error = e if isinstance(e, CustomRoleNameConflictError) else RoleSetupError(reason)
             reporter.error(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}")
-            role_failures = {s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in custom_subs}
+            warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}.")
+            plan.failures.update({s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in custom_subs})
             custom_subs = []
+        else:
+            reporter.success(f"{CUSTOM_ROLE_NAME} role {result}")
+            outcome.metadata["custom_role"] = {
+                "name": CUSTOM_ROLE_NAME,
+                "role_definition_id": CUSTOM_ROLE_ID,
+                "result": result,
+                "subscriptions": role_subs,
+            }
+    plan.targets.update({s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs})
 
-        answer = confirm(fallback_subs) if fallback_subs else False
-        fallback_accepted = answer is True
-        no_terminal = answer is None
-        if fallback_accepted:
+    if fallback_subs:
+        answer = confirm(fallback_subs)
+        if answer:
+            reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
             outcome.metadata["fallback_role"] = {
                 "name": FALLBACK_ROLE_NAME,
                 "role_definition_id": FALLBACK_ROLE_ID,
                 "subscriptions": fallback_subs,
             }
-            reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
-        if not custom_subs and not fallback_accepted and not already_assigned:
-            if role_error:
-                if isinstance(role_error, CustomRoleNameConflictError):
-                    raise role_error
-                raise RoleSetupError(_role_failure_reason(role_error)) from role_error
-            raise FallbackDeclinedError(fallback_subs, no_terminal)
-        warnings = []
-        if role_error:
-            warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {_role_failure_reason(role_error)}.")
-        if fallback_accepted:
             warnings.append(
                 f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s): you can't create custom roles. "
                 "It grants more than Datadog needs."
             )
-        elif fallback_subs:
-            declined = (
-                f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
-                if no_terminal
-                else f"chose not to use {FALLBACK_ROLE_NAME}"
-            )
+            plan.targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
+        else:
+            declined = NO_TERMINAL if answer is None else DECLINED
             warnings.append(
                 f"You can't create custom roles and {declined} on {len(fallback_subs)} subscription(s). {ADMIN_HINT}"
             )
-        if warnings:
-            outcome.status = Status.WARN
-            outcome.message = " ".join(warnings)
-        elif role_subs:
-            outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
-        elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):
-            outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
+            plan.failures.update({s: f"you can't create custom roles here and {declined}" for s in fallback_subs})
+
+    if not plan.targets and not any(a.existing_role for a in access.values()):
+        raise role_error or FallbackDeclinedError(fallback_subs, no_terminal=answer is None)
+
+    if warnings:
+        outcome.status = Status.WARN
+        outcome.message = " ".join(warnings)
+    elif role_subs:
+        outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
+    elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):
+        outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
+    else:
+        outcome.message = "No role changes needed: Datadog already has access everywhere you can grant it"
+    if not needs_grant:
+        reporter.success("Datadog already has access on every subscription it can be given access on")
+    return plan
+
+
+def _grant(
+    access: dict[str, SubscriptionAccess],
+    plan: RolePlan,
+    sp: ServicePrincipal,
+    reporter: Reporter,
+    outcome: StepOutcome,
+) -> dict[str, AssignmentResult]:
+    """Assign the planned roles and report a result for every subscription.
+
+    Raises:
+        NoSubscriptionGrantedError: If Datadog ends up with access on none of them.
+    """
+    results = assign_roles(plan.targets, sp.object_id)
+    for sub, a in access.items():
+        if sub in results:
+            continue
+        if a.existing_role:
+            results[sub] = AssignmentResult(ALREADY_ASSIGNED, a.existing_role)
         else:
-            outcome.message = "No role changes needed: Datadog already has access everywhere you can grant it"
-        if not needs_grant:
-            reporter.success("Datadog already has access on every subscription it can be given access on")
+            results[sub] = AssignmentResult(FAILED, None, a.error or plan.failures.get(sub, NO_ASSIGN_REASON))
+    results = {sub: results[sub] for sub in access}
+    outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
+    _print_results(reporter, results)
 
-    with reporter.step(Step.ASSIGN) as outcome:
-        targets = {s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs}
-        if fallback_accepted:
-            targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
-        assigned = assign_roles(targets, sp.object_id)
-        results = {
-            sub: _result_for(
-                sub,
-                access[sub],
-                assigned.get(sub),
-                role_failures.get(sub),
-                NO_TERMINAL_REASON if no_terminal else DECLINED_REASON,
-            )
-            for sub in config.subscriptions
-        }
-        outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
-        _print_results(reporter, results)
-
-        failures = {sub: r.error or "" for sub, r in results.items() if r.result == FAILED}
-        if len(failures) == len(results):
-            raise NoSubscriptionGrantedError(failures)
-        ok = len(results) - len(failures)
-        outcome.message = f"Granted on {ok} of {len(results)} subscriptions."
-        if failures:
-            outcome.status = Status.WARN
-            outcome.message += f" Couldn't grant on: {format_failures(failures)}."
-
-    reporter.done(f"Datadog can install the Agent on VMs in {ok} subscription(s)")
+    failures = {sub: r.error or "" for sub, r in results.items() if r.result == FAILED}
+    if len(failures) == len(results):
+        raise NoSubscriptionGrantedError(failures)
+    outcome.message = f"Granted on {len(results) - len(failures)} of {len(results)} subscriptions."
+    if failures:
+        outcome.status = Status.WARN
+        outcome.message += f" Couldn't grant on: {format_failures(failures)}."
     return results
-
-
-def _result_for(
-    sub: str,
-    access: SubscriptionAccess,
-    assigned: Optional[AssignmentResult],
-    role_failure: Optional[str] = None,
-    declined_reason: str = DECLINED_REASON,
-) -> AssignmentResult:
-    if assigned:
-        return assigned
-    if access.existing_role:
-        return AssignmentResult(ALREADY_ASSIGNED, access.existing_role)
-    if access.error:
-        return AssignmentResult(FAILED, None, access.error)
-    if role_failure:
-        return AssignmentResult(FAILED, CUSTOM_ROLE_NAME, role_failure)
-    if not access.can_assign_roles:
-        return AssignmentResult(FAILED, None, NO_ASSIGN_REASON)
-    return AssignmentResult(FAILED, None, declined_reason)
 
 
 def _role_failure_reason(e: Exception) -> str:
@@ -253,12 +273,12 @@ def _print_results(reporter: Reporter, results: dict[str, AssignmentResult]) -> 
 
 def _print_summary(results: dict[str, AssignmentResult]) -> None:
     ok = [s for s, r in results.items() if r.result != FAILED]
-    failed = {s: r for s, r in results.items() if r.result == FAILED}
+    failed = [s for s, r in results.items() if r.result == FAILED]
     print()
     print("=" * 60)
     print(f"✅ Datadog can now install the Agent on VMs in {len(ok)} subscription(s).")
     if failed:
-        print(f"⚠ {len(failed)} subscription(s) weren't granted. Fix the reasons above, then generate a new command in Datadog and run it.")
+        print(f"⚠ {len(failed)} subscription(s) weren't granted. {RETRY_HINT}")
     print("=" * 60)
 
 
@@ -271,7 +291,14 @@ def _check_datadog_keys(config: Config) -> None:
         print(f"⚠ {KEYS_UNVERIFIED_WARNING}", file=sys.stderr)
 
 
+def _raise_cancelled(*_args: object) -> None:
+    raise KeyboardInterrupt
+
+
 def main() -> None:
+    # Closing Cloud Shell sends SIGHUP. Handle it like Ctrl-C so the Datadog page doesn't wait forever.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, _raise_cancelled)
     # The shared HTTP helpers set no timeout, so a hanging endpoint would otherwise hang the script.
     socket.setdefaulttimeout(HTTP_TIMEOUT_SECONDS)
     # The shared az helper logs every failed command, including the expected 404 when probing for the role.

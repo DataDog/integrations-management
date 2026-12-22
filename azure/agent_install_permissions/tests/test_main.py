@@ -6,19 +6,19 @@
 
 import logging
 import os
+import signal
 import socket
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-from az_shared.errors import AccessError
+from az_shared.errors import AccessError, RefreshTokenError
 from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
 from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError
+
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
 from azure_agent_install_permissions.config import Config
 from azure_agent_install_permissions.constants import (
-    CUSTOM_ROLE_ID,
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
@@ -41,7 +41,6 @@ from azure_agent_install_permissions.main import (
 )
 from azure_agent_install_permissions.preflight import ServicePrincipal, SubscriptionAccess
 from azure_agent_install_permissions.reporter import Reporter
-from azure_agent_install_permissions.role import CustomRoleResult
 
 MODULE = "azure_agent_install_permissions.main"
 SUB_A = "11111111-1111-1111-1111-111111111111"
@@ -65,7 +64,7 @@ class Flow:
         self.status = MagicMock()
         self.reporter = Reporter("wf", status_reporter=self.status)
         self.confirm = MagicMock(return_value=confirm)
-        self.ensure_custom_role = MagicMock(return_value=CustomRoleResult(CUSTOM_ROLE_ID, role_result))
+        self.ensure_custom_role = MagicMock(return_value=role_result)
         self.assign_roles = MagicMock(
             side_effect=assign_result
             or (lambda targets, _sp: {s: AssignmentResult(GRANTED, t.role_name) for s, t in targets.items()})
@@ -385,7 +384,9 @@ def test_main_sets_an_http_timeout_and_trims_the_site(monkeypatch):
 
 
 @pytest.mark.parametrize("failing", ["validate_api_key", "validate_app_key"])
-@pytest.mark.parametrize("error", [TimeoutError("timed out"), InvalidAPIKeyError("datadoghq.com"), InvalidAppKeyError()])
+@pytest.mark.parametrize(
+    "error", [TimeoutError("timed out"), InvalidAPIKeyError("datadoghq.com"), InvalidAppKeyError()]
+)
 def test_unverified_datadog_keys_only_warn(failing, error, capsys):
     with (
         patch(f"{MODULE}.validate_api_key"),
@@ -448,7 +449,8 @@ def test_no_subscriptions_is_reported_on_preflight():
 
     assert flow.final("preflight")[0] == Status.USER_ACTIONABLE_ERROR
     assert flow.message("preflight") == (
-        "Datadog didn't send any subscriptions for this app registration. "
+        "Datadog doesn't monitor any subscriptions for this app registration yet. "
+        "Add them in the Datadog Azure integration. "
         "Then generate a new command in Datadog and run it."
     )
     assert "role" not in flow.reported_steps()
@@ -485,3 +487,34 @@ def test_role_write_denied_while_repairing_drift_still_offers_vm_contributor_els
     assert results[SUB_B] == AssignmentResult(GRANTED, FALLBACK_ROLE_NAME)
     assert flow.final("role")[0] == Status.WARN
     assert flow.message("role").startswith(f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s)")
+
+
+def test_an_expired_sign_in_is_reported_without_raw_cli_output():
+    flow = Flow({SUB_A: CAN_CREATE})
+    flow.ensure_custom_role.side_effect = RefreshTokenError("AADSTS700082: raw output")
+    with pytest.raises(RefreshTokenError):
+        flow.run()
+    step, status, message = flow.status.report.call_args.args[:3]
+    assert (step, status) == ("role", Status.USER_ACTIONABLE_ERROR)
+    assert "az login" in message
+    assert "raw output" not in message
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
+def test_closing_the_shell_reports_the_running_step_as_cancelled(signum):
+    flow = Flow({SUB_A: CAN_CREATE})
+    flow.ensure_custom_role.side_effect = lambda _subs: signal.raise_signal(signum)
+    previous = signal.getsignal(signum)
+    try:
+        with (
+            patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
+            patch(f"{MODULE}._check_datadog_keys"),
+            patch(f"{MODULE}.run", side_effect=lambda *_: flow.run()),
+            patch.dict(os.environ),
+            pytest.raises(SystemExit) as exit_,
+        ):
+            main()
+    finally:
+        signal.signal(signum, previous)
+    assert exit_.value.code == 130
+    assert flow.status.report.call_args.args[:2] == ("role", Status.CANCELLED)

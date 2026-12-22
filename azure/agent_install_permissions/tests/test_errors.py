@@ -5,8 +5,8 @@
 import subprocess
 
 import pytest
-
 from az_shared.errors import AccessError, RateLimitExceededError
+
 from azure_agent_install_permissions.errors import describe_error
 
 
@@ -28,7 +28,10 @@ def _from_cli(stderr: str, error_type: type = RuntimeError) -> Exception:
             'ERROR: Not Found({"error":{"code":"SubscriptionNotFound","message":"The subscription could not be found."}})',
             "not visible to you in this tenant",
         ),
-        ("ERROR: (RequestDisallowedByPolicy) Resource was disallowed by policy.", "blocked by an Azure Policy assignment"),
+        (
+            "ERROR: (RequestDisallowedByPolicy) Resource was disallowed by policy.",
+            "blocked by an Azure Policy assignment",
+        ),
         ("ERROR: (Weird) Something odd happened.\nCode: Weird", "Weird: Something odd happened"),
         ("ERROR: something without a code\nmore", "something without a code"),
         (

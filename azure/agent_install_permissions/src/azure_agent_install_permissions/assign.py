@@ -12,10 +12,9 @@ from typing import Callable, Optional
 from az_shared.execute_cmd import execute
 from common.shell import Cmd
 
-from .constants import ASSIGN_ROLES_ACTION, role_definition_id
+from .constants import ASSIGN_ROLES_ACTION, MAX_AZ_WORKERS, role_definition_id
 from .errors import describe_error
 
-MAX_WORKERS = 10
 ASSIGNMENT_EXISTS_ERROR = "RoleAssignmentExists"
 # A new role definition or service principal can take a while to reach every Azure region.
 NOT_READY_ERRORS = ("RoleDefinitionDoesNotExist", "PrincipalNotFound")
@@ -85,6 +84,6 @@ def assign_roles(
     if not targets:
         return {}
     subscriptions = list(targets)
-    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_WORKERS)) as executor:
+    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_AZ_WORKERS)) as executor:
         results = list(executor.map(lambda s: assign_role(s, principal_id, targets[s], sleep), subscriptions))
     return dict(zip(subscriptions, results))
