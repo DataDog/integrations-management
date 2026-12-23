@@ -8,7 +8,7 @@ import os
 import tempfile
 from typing import Any, Literal, Union
 
-from gcp_shared.gcloud import GcloudCmd, gcloud
+from gcp_shared.gcloud import INTEGRATION_LABEL, GcloudCmd, gcloud
 from gcp_shared.models import ConfigurationScope
 from gcp_shared.reporter import StepStatusReporter
 from gcp_shared.requests import dd_request
@@ -64,6 +64,7 @@ def create_dataflow_staging_bucket(
         GcloudCmd("storage buckets", "create")
         .arg(f"gs://{FULL_BUCKET_NAME}")
         .param("--project", project_id)
+        .param("--labels", INTEGRATION_LABEL)
         .param("--location", region)
         .flag("--uniform-bucket-level-access")
         .param("--soft-delete-duration", "0s")
@@ -109,6 +110,7 @@ def create_topics_with_subscription(
                 GcloudCmd("pubsub topics", "create")
                 .arg(topic_id)
                 .param("--project", project_id)
+                .param("--labels", INTEGRATION_LABEL)
                 .flag("--quiet")
             )
 
@@ -147,6 +149,7 @@ def create_topics_with_subscription(
                 .arg(subscription_id)
                 .param("--topic", topic_id)
                 .param("--project", project_id)
+                .param("--labels", INTEGRATION_LABEL)
                 .flag("--quiet")
             )
         elif subscription_search[0].get("topic") != topic_full_name:
@@ -164,6 +167,7 @@ def create_topics_with_subscription(
                 .arg(subscription_id)
                 .param("--topic", topic_id)
                 .param("--project", project_id)
+                .param("--labels", INTEGRATION_LABEL)
                 .flag("--quiet")
             )
 
@@ -231,6 +235,7 @@ def create_secret_manager_entry(
             GcloudCmd("secrets", "create")
             .arg(SECRET_MANAGER_NAME)
             .param("--project", project_id)
+            .param("--labels", INTEGRATION_LABEL)
             .flag("--quiet")
         )
 
@@ -492,6 +497,7 @@ def create_dataflow_job(
         )
         .param("--region", region)
         .param("--project", project_id)
+        .param("--additional-user-labels", INTEGRATION_LABEL)
         .param("--service-account-email", service_account_email)
         .param("--staging-location", f"gs://{BUCKET_PREFIX}-{project_id}")
         .param("--max-workers", str(dataflow_configuration.max_workers))

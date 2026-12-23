@@ -8,6 +8,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Any, Optional, Union
 
+INTEGRATION_LABEL = "datadog_integration_managed=true"
+
 
 @dataclass
 class CommandResult:
