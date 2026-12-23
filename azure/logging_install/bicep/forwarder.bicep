@@ -94,7 +94,12 @@ var resolvedPrivateDnsZoneId = enableVnetIntegration
       : existingPrivateDnsZoneId)
   : ''
 
+var integrationTags = {
+  datadog_integration_managed: 'true'
+}
+
 resource newVnet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (enableVnetIntegration && createNewVnet) {
+  tags: integrationTags
   name: vnetName
   location: resourceGroup().location
   properties: {
@@ -121,6 +126,7 @@ resource newVnet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (enableVnet
 }
 
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-05-01' = {
+  tags: integrationTags
   name: storageAccountName
   location: resourceGroup().location
   sku: {
@@ -176,6 +182,7 @@ resource storageManagementPolicy 'Microsoft.Storage/storageAccounts/managementPo
 }
 
 resource forwarderEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
+  tags: integrationTags
   name: environmentName
   location: resourceGroup().location
   properties: enableVnet ? {
@@ -186,6 +193,7 @@ resource forwarderEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
 }
 
 resource forwarder 'Microsoft.App/jobs@2023-05-01' = {
+  tags: integrationTags
   name: jobName
   location: resourceGroup().location
   properties: {
@@ -230,6 +238,7 @@ resource forwarder 'Microsoft.App/jobs@2023-05-01' = {
 }
 
 resource storagePrivateEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' = if (enableVnet) {
+  tags: integrationTags
   name: '${storageAccountName}-blob-pe'
   location: resourceGroup().location
   properties: {
@@ -247,11 +256,13 @@ resource storagePrivateEndpoint 'Microsoft.Network/privateEndpoints@2023-11-01' 
 }
 
 resource storageBlobPrivateDnsZone 'Microsoft.Network/privateDnsZones@2020-06-01' = if (enableVnet && empty(existingPrivateDnsZoneId)) {
+  tags: integrationTags
   name: 'privatelink.blob.${environment().suffixes.storage}'
   location: 'global'
 }
 
 resource storageBlobPrivateDnsZoneLink 'Microsoft.Network/privateDnsZones/virtualNetworkLinks@2020-06-01' = if (enableVnet && empty(existingPrivateDnsZoneId)) {
+  tags: integrationTags
   name: 'blob-dns-zone-vnet-link'
   parent: storageBlobPrivateDnsZone
   location: 'global'

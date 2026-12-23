@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "1044650225980038468"
+      "templateHash": "17509818881049709879"
     }
   },
   "parameters": {
@@ -155,7 +155,10 @@
     "resolvedVnetId": "[if(parameters('enableVnetIntegration'), if(parameters('createNewVnet'), resourceId('Microsoft.Network/virtualNetworks', parameters('vnetName')), parameters('existingVnetId')), '')]",
     "resolvedAcaSubnetId": "[if(parameters('enableVnetIntegration'), if(parameters('createNewVnet'), resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'aca-subnet'), parameters('existingInfrastructureSubnetId')), '')]",
     "resolvedPeSubnetId": "[if(parameters('enableVnetIntegration'), if(parameters('createNewVnet'), resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'pe-subnet'), if(not(equals(parameters('existingStoragePrivateEndpointSubnetId'), '')), parameters('existingStoragePrivateEndpointSubnetId'), parameters('existingInfrastructureSubnetId'))), '')]",
-    "resolvedPrivateDnsZoneId": "[if(parameters('enableVnetIntegration'), if(empty(parameters('existingPrivateDnsZoneId')), resourceId('Microsoft.Network/privateDnsZones', format('privatelink.blob.{0}', environment().suffixes.storage)), parameters('existingPrivateDnsZoneId')), '')]"
+    "resolvedPrivateDnsZoneId": "[if(parameters('enableVnetIntegration'), if(empty(parameters('existingPrivateDnsZoneId')), resourceId('Microsoft.Network/privateDnsZones', format('privatelink.blob.{0}', environment().suffixes.storage)), parameters('existingPrivateDnsZoneId')), '')]",
+    "integrationTags": {
+      "datadog_integration_managed": "true"
+    }
   },
   "resources": [
     {
@@ -163,6 +166,7 @@
       "type": "Microsoft.Network/virtualNetworks",
       "apiVersion": "2023-11-01",
       "name": "[parameters('vnetName')]",
+      "tags": "[variables('integrationTags')]",
       "location": "[resourceGroup().location]",
       "properties": {
         "addressSpace": {
@@ -198,6 +202,7 @@
       "type": "Microsoft.Storage/storageAccounts",
       "apiVersion": "2023-05-01",
       "name": "[parameters('storageAccountName')]",
+      "tags": "[variables('integrationTags')]",
       "location": "[resourceGroup().location]",
       "sku": {
         "name": "[parameters('storageAccountSku')]"
@@ -254,6 +259,7 @@
       "type": "Microsoft.App/managedEnvironments",
       "apiVersion": "2024-03-01",
       "name": "[parameters('environmentName')]",
+      "tags": "[variables('integrationTags')]",
       "location": "[resourceGroup().location]",
       "properties": "[if(variables('enableVnet'), createObject('vnetConfiguration', createObject('infrastructureSubnetId', variables('resolvedAcaSubnetId'))), createObject())]"
     },
@@ -261,6 +267,7 @@
       "type": "Microsoft.App/jobs",
       "apiVersion": "2023-05-01",
       "name": "[parameters('jobName')]",
+      "tags": "[variables('integrationTags')]",
       "location": "[resourceGroup().location]",
       "properties": {
         "environmentId": "[resourceId('Microsoft.App/managedEnvironments', parameters('environmentName'))]",
@@ -329,6 +336,7 @@
       "type": "Microsoft.Network/privateEndpoints",
       "apiVersion": "2023-11-01",
       "name": "[format('{0}-blob-pe', parameters('storageAccountName'))]",
+      "tags": "[variables('integrationTags')]",
       "location": "[resourceGroup().location]",
       "properties": {
         "subnet": {
@@ -355,6 +363,7 @@
       "type": "Microsoft.Network/privateDnsZones",
       "apiVersion": "2020-06-01",
       "name": "[format('privatelink.blob.{0}', environment().suffixes.storage)]",
+      "tags": "[variables('integrationTags')]",
       "location": "global"
     },
     {
@@ -362,6 +371,7 @@
       "type": "Microsoft.Network/privateDnsZones/virtualNetworkLinks",
       "apiVersion": "2020-06-01",
       "name": "[format('{0}/{1}', format('privatelink.blob.{0}', environment().suffixes.storage), 'blob-dns-zone-vnet-link')]",
+      "tags": "[variables('integrationTags')]",
       "location": "global",
       "properties": {
         "virtualNetwork": {

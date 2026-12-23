@@ -17,6 +17,7 @@ from az_shared.errors import ResourceGroupNotFoundError, ResourceNotFoundError
 from az_shared.execute_cmd import execute, execute_json
 from common.shell import Cmd
 
+from .config import RESOURCE_TAGS
 from .errors import KeyVaultError, wrap_az_errors
 from .rbac import grant_role_to_current_user
 from .reporter import Reporter
@@ -330,7 +331,7 @@ def create_key_vault(
             .param("--subscription", subscription)
             .param("--enable-rbac-authorization", "true")
             .param("--retention-days", "7")
-            .param_list("--tags", ["Datadog=true", "DatadogAgentlessScanner=true"])
+            .param_list("--tags", RESOURCE_TAGS)
         )
     except ResourceNotFoundError as e:
         # The PUT issued by ``az keyvault create`` has succeeded, but
