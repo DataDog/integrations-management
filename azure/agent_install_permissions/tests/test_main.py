@@ -31,6 +31,7 @@ from azure_agent_install_permissions.errors import (
     RoleSetupError,
     RoleWriteDeniedError,
     ServicePrincipalNotFoundError,
+    SharedRoleWriteDeniedError,
 )
 from azure_agent_install_permissions.main import (
     HTTP_TIMEOUT_SECONDS,
@@ -324,6 +325,34 @@ def test_role_write_denied_offers_vm_contributor(answer, expected):
     if answer:
         assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
     assert flow.final("done")[0] == Status.FINISHED
+
+
+@pytest.mark.parametrize("answer, expected", [(True, GRANTED), (False, FAILED), (None, FAILED)])
+def test_role_shared_with_unmanaged_subscriptions_says_who_can_run_it(answer, expected, capsys):
+    holds_role = SubscriptionAccess(False, False, CUSTOM_ROLE_NAME)
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: holds_role}, confirm=answer)
+    flow.ensure_custom_role.side_effect = SharedRoleWriteDeniedError("denied", [SUB_C])
+    results = flow.run()
+
+    flow.confirm.assert_called_once_with([SUB_A])
+    assert results[SUB_A].result == expected
+    assert f"it also covers subscriptions you can't manage ({SUB_C})" in flow.message("role")
+    assert "can't create custom roles" not in flow.message("role")
+    assert ("Ask someone who can create custom roles on all" in flow.message("role")) == (not answer)
+    assert "Ask someone who can create custom roles on all" in capsys.readouterr().out
+
+
+def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted():
+    flow = Flow({SUB_A: CAN_CREATE}, confirm=False)
+    flow.ensure_custom_role.side_effect = SharedRoleWriteDeniedError("denied", [f"sub-{i}" for i in range(7)])
+    with pytest.raises(FallbackDeclinedError):
+        flow.run()
+    assert flow.message("role") == (
+        f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: it also covers subscriptions you can't manage "
+        f"(sub-0, sub-1, sub-2, sub-3, sub-4 and 2 more). Also, you chose not to use {FALLBACK_ROLE_NAME} instead. "
+        "Ask someone who can create custom roles on all of those subscriptions to run this command. "
+        "If one of them no longer exists, remove it from the role's assignable scopes."
+    )
 
 
 def test_role_write_denied_while_repairing_drift_is_not_a_problem():

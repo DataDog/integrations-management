@@ -4,6 +4,7 @@
 
 import json
 import shlex
+import subprocess
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,7 +16,11 @@ from azure_agent_install_permissions.constants import (
     CUSTOM_ROLE_ID,
     CUSTOM_ROLE_NAME,
 )
-from azure_agent_install_permissions.errors import CustomRoleNameConflictError, RoleWriteDeniedError
+from azure_agent_install_permissions.errors import (
+    CustomRoleNameConflictError,
+    RoleWriteDeniedError,
+    SharedRoleWriteDeniedError,
+)
 from azure_agent_install_permissions.role import (
     confirm_fallback,
     ensure_custom_role,
@@ -138,6 +143,30 @@ def test_updates_role_with_any_drift(find, execute, _wait, drift):
 def test_write_denied(_execute, _find):
     with pytest.raises(RoleWriteDeniedError):
         ensure_custom_role([SUB_A])
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        f"however the linked subscription '{SUB_OLD}' was not found. ",
+        "however, it does not have permission to perform action 'Microsoft.Authorization/roleDefinitions/write' "
+        f"on the linked scope(s) '/subscriptions/{SUB_OLD}' or the linked scope(s) are invalid.",
+    ],
+)
+@patch(f"{MODULE}.get_role_definition", return_value=_definition([f"/subscriptions/{SUB_OLD}"]))
+def test_write_denied_by_another_admins_subscription(_find, detail):
+    stderr = (
+        'ERROR: Forbidden({"error":{"code":"LinkedAuthorizationFailed","message":"The client has permission to perform '
+        f"action 'Microsoft.Authorization/roleDefinitions/write' on scope '/subscriptions/{SUB_A}/providers/"
+        f"Microsoft.Authorization/roleDefinitions/{CUSTOM_ROLE_ID}', {detail}\"}}}})"
+    )
+    failure = subprocess.CalledProcessError(1, "az", stderr=stderr)
+    with (
+        patch("az_shared.execute_cmd.subprocess.run", side_effect=failure),
+        pytest.raises(SharedRoleWriteDeniedError) as error,
+    ):
+        ensure_custom_role([SUB_A])
+    assert error.value.reason == f"it also covers subscriptions you can't manage ({SUB_OLD})"
 
 
 @patch(f"{MODULE}.execute_json", return_value=_definition([f"/subscriptions/{SUB_OLD}"]))

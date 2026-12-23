@@ -31,6 +31,7 @@ from .constants import (
 from .errors import (
     ADMIN_HINT,
     RETRY_HINT,
+    SHARED_ROLE_HINT,
     SIGN_IN_ERRORS,
     CustomRoleNameConflictError,
     FallbackDeclinedError,
@@ -39,6 +40,7 @@ from .errors import (
     NoUsableSubscriptionError,
     RoleSetupError,
     RoleWriteDeniedError,
+    SharedRoleWriteDeniedError,
     describe_error,
     format_failures,
 )
@@ -135,13 +137,19 @@ def _prepare_role(
     warnings = []
     role_error: Optional[UserActionRequiredError] = None
     answer: Optional[bool] = None
+    shared_role_reason: Optional[str] = None
 
     if role_subs:
         try:
             result = ensure_custom_role(role_subs)
-        except RoleWriteDeniedError:
+        except RoleWriteDeniedError as e:
             if custom_subs:
-                reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
+                if isinstance(e, SharedRoleWriteDeniedError):
+                    shared_role_reason = e.reason
+                    reporter.warning(f"You can't update the {CUSTOM_ROLE_NAME} role: {e.reason}")
+                    reporter.info(SHARED_ROLE_HINT)
+                else:
+                    reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
                 fallback_subs = custom_subs + fallback_subs
                 custom_subs = []
             else:
@@ -168,6 +176,12 @@ def _prepare_role(
     plan.targets.update({s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs})
 
     if fallback_subs:
+        blocked = (
+            f"you can't update the {CUSTOM_ROLE_NAME} role because {shared_role_reason}"
+            if shared_role_reason
+            else "you can't create custom roles"
+        )
+        hint = SHARED_ROLE_HINT if shared_role_reason else ADMIN_HINT
         answer = confirm(fallback_subs)
         if answer:
             reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
@@ -177,19 +191,22 @@ def _prepare_role(
                 "subscriptions": fallback_subs,
             }
             warnings.append(
-                f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s): you can't create custom roles. "
+                f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s): {blocked}. "
                 "It grants more than Datadog needs."
             )
             plan.targets.update({s: AssignmentTarget(FALLBACK_ROLE_NAME, FALLBACK_ROLE_ID) for s in fallback_subs})
         else:
             declined = NO_TERMINAL if answer is None else DECLINED
             warnings.append(
-                f"You can't create custom roles and {declined} on {len(fallback_subs)} subscription(s). {ADMIN_HINT}"
+                f"{blocked[0].upper()}{blocked[1:]} and {declined} on {len(fallback_subs)} subscription(s). {hint}"
             )
-            plan.failures.update({s: f"you can't create custom roles here and {declined}" for s in fallback_subs})
+            separator = ", and" if shared_role_reason else " here and"
+            plan.failures.update({s: f"{blocked}{separator} {declined}" for s in fallback_subs})
 
     if not plan.targets and not any(a.existing_role for a in access.values()):
-        raise role_error or FallbackDeclinedError(fallback_subs, no_terminal=answer is None)
+        raise role_error or FallbackDeclinedError(
+            fallback_subs, no_terminal=answer is None, shared_role_reason=shared_role_reason
+        )
 
     if warnings:
         outcome.status = Status.WARN

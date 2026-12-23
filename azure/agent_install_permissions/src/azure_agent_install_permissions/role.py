@@ -5,6 +5,7 @@
 """The Datadog Agent Installation custom role, and the Virtual Machine Contributor fallback prompt."""
 
 import json
+import re
 import sys
 import time
 from typing import Callable, Optional
@@ -22,12 +23,20 @@ from .constants import (
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_NAME,
 )
-from .errors import SIGN_IN_ERRORS, CustomRoleNameConflictError, RoleWriteDeniedError
+from .errors import (
+    SIGN_IN_ERRORS,
+    CustomRoleNameConflictError,
+    RoleWriteDeniedError,
+    SharedRoleWriteDeniedError,
+    azure_error_text,
+)
 
 ROLE_READY_TIMEOUT_SECONDS = 120
 ROLE_READY_POLL_SECONDS = 5
 NAME_CONFLICT_ERROR = "RoleDefinitionWithSameNameExists"
 ROLE_NOT_FOUND_ERROR = "RoleDefinitionDoesNotExist"
+LINKED_SCOPE_DENIED_ERROR = "LinkedAuthorizationFailed"
+_GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def _role_definition_url(scope: str = "") -> str:
@@ -87,6 +96,13 @@ def _is_up_to_date(definition: dict, assignable_scopes: list[str]) -> bool:
     )
 
 
+def _denied_linked_subscriptions(error_text: str, assignable_scopes: list[str]) -> list[str]:
+    """The role's subscriptions that Azure's error names as the ones the user can't write the role on."""
+    named = {match.lower() for match in _GUID.findall(error_text.partition("however")[2])}
+    subscriptions = [scope.rsplit("/", 1)[-1] for scope in assignable_scopes]
+    return [s for s in subscriptions if s.lower() in named]
+
+
 def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> None:
     try:
         execute(
@@ -96,6 +112,10 @@ def _put_role_definition(subscription_id: str, assignable_scopes: list[str]) -> 
             .param("--body", json.dumps(_role_definition_body(assignable_scopes)))
         )
     except AccessError as e:
+        error_text = azure_error_text(e)
+        if LINKED_SCOPE_DENIED_ERROR in error_text:
+            denied = _denied_linked_subscriptions(error_text, assignable_scopes)
+            raise SharedRoleWriteDeniedError(str(e), denied) from e
         raise RoleWriteDeniedError(str(e)) from e
     except RuntimeError as e:
         if NAME_CONFLICT_ERROR in str(e):
@@ -136,7 +156,9 @@ def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] 
     Returns "created", "updated" or "unchanged".
 
     Raises:
-        RoleWriteDeniedError: If Azure denies writing the role, even though the permission check allowed it.
+        SharedRoleWriteDeniedError: If the role also covers subscriptions the user can't write it on.
+        RoleWriteDeniedError: If Azure denies writing the role for another reason, even though the permission check
+            allowed it.
         CustomRoleNameConflictError: If another custom role already has our role's name.
     """
     wanted = [f"/subscriptions/{s}" for s in subscriptions]
@@ -184,7 +206,7 @@ def confirm_fallback(
 ) -> Optional[bool]:
     """Ask before using Virtual Machine Contributor. Only an explicit yes counts. None if there was no terminal."""
     print()
-    print(f"    ⚠ You can't create the {CUSTOM_ROLE_NAME} custom role on:")
+    print(f"    ⚠ You can't use the {CUSTOM_ROLE_NAME} custom role on:")
     for s in subscriptions:
         print(f"        - {s}")
     print(f"      Datadog can use the built-in {FALLBACK_ROLE_NAME} role there instead.")

@@ -3,6 +3,7 @@
 # This product includes software developed at Datadog (https://www.datadoghq.com/) Copyright 2026 Datadog, Inc.
 
 import re
+from typing import Optional
 
 from az_shared.errors import (
     AccessError,
@@ -15,10 +16,23 @@ from az_shared.errors import (
 from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
 ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command."
+SHARED_ROLE_HINT = (
+    "Ask someone who can create custom roles on all of those subscriptions to run this command. "
+    "If one of them no longer exists, remove it from the role's assignable scopes."
+)
 RETRY_HINT = "Fix these reasons. Then generate a new command in Datadog and run it."
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 # The Azure sign-in itself is unusable, so every other subscription would fail the same way.
 SIGN_IN_ERRORS = (RefreshTokenError, InteractiveAuthenticationRequiredError)
+
+
+MAX_LISTED_SUBSCRIPTIONS = 5
+
+
+def _shorten(subscriptions: list[str]) -> str:
+    listed = ", ".join(subscriptions[:MAX_LISTED_SUBSCRIPTIONS])
+    more = len(subscriptions) - MAX_LISTED_SUBSCRIPTIONS
+    return f"{listed} and {more} more" if more > 0 else listed
 
 
 def format_failures(failures: dict[str, str]) -> str:
@@ -90,7 +104,7 @@ class NoUsableSubscriptionError(UserActionRequiredError):
 
 
 class FallbackDeclinedError(UserActionRequiredError):
-    def __init__(self, subscriptions: list[str], no_terminal: bool = False):
+    def __init__(self, subscriptions: list[str], no_terminal: bool = False, shared_role_reason: Optional[str] = None):
         declined = (
             f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME} instead"
             if no_terminal
@@ -98,7 +112,10 @@ class FallbackDeclinedError(UserActionRequiredError):
         )
         super().__init__(
             f"{FALLBACK_ROLE_NAME} declined",
-            f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and {declined}. "
+            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}: {shared_role_reason}. "
+            f"Also, {declined}. {SHARED_ROLE_HINT}"
+            if shared_role_reason
+            else f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and {declined}. "
             f"{ADMIN_HINT}",
         )
 
@@ -122,6 +139,22 @@ class RoleSetupError(UserActionRequiredError):
 
 class RoleWriteDeniedError(Exception):
     """Azure denied writing the custom role, e.g. because of a deny assignment or a scope the user can't write."""
+
+
+class SharedRoleWriteDeniedError(RoleWriteDeniedError):
+    """The tenant's one custom role also covers subscriptions the user can't change it on.
+
+    Azure lets a user edit a custom role only if they may write it on every one of its assignable scopes, so someone
+    who manages only some subscriptions can't add theirs to a role another admin set up.
+    """
+
+    def __init__(self, error_message: str, subscriptions: list[str]):
+        super().__init__(error_message)
+        self.reason = "it also covers " + (
+            f"subscriptions you can't manage ({_shorten(subscriptions)})"
+            if subscriptions
+            else "subscriptions you can't manage"
+        )
 
 
 class NoSubscriptionGrantedError(UserActionRequiredError):
@@ -151,7 +184,7 @@ _KNOWN_REASONS = {
 }
 
 
-def _azure_error_text(e: BaseException) -> str:
+def azure_error_text(e: BaseException) -> str:
     """Azure CLI's stderr for a failed command, without the command line the shared errors put in their message."""
     stderr = getattr(e.__cause__ or e.__context__, "stderr", None)
     if isinstance(stderr, str) and stderr.strip():
@@ -171,7 +204,7 @@ def describe_error(e: BaseException, denied: str = "you don't have permission to
     """A short reason a customer can act on, without command lines, tracebacks or version footers."""
     if isinstance(e, RateLimitExceededError):
         return "Azure is throttling requests; try again in a few minutes"
-    text = _azure_error_text(e)
+    text = azure_error_text(e)
     if _CLI_SUBSCRIPTION_NOT_FOUND.search(text):
         return _KNOWN_REASONS["SubscriptionNotFound"]
     match = _JSON_ERROR.search(text) or _CLI_ERROR.search(text)
