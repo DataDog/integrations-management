@@ -5,7 +5,7 @@
 
 from .config import Config
 from .errors import BucketCreationError
-from gcp_shared.gcloud import GcloudCmd, try_gcloud
+from gcp_shared.gcloud import INTEGRATION_LABEL, GcloudCmd, try_gcloud
 from .reporter import Reporter, AgentlessStep
 
 
@@ -49,6 +49,7 @@ def create_bucket(
         .arg("create")
         .arg(f"gs://{bucket_name}")
         .param("--project", project)
+        .param("--labels", INTEGRATION_LABEL)
         .param("--location", region)  # Use actual region for data residency compliance
         .flag("--uniform-bucket-level-access")
         .flag("--pap")

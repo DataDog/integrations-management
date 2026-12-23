@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "18114781953377320806"
+      "templateHash": "115658085571717799"
     }
   },
   "functions": [
@@ -281,7 +281,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.40.2.10011",
-              "templateHash": "11560788359107215972"
+              "templateHash": "1047368520404034058"
             }
           },
           "parameters": {
@@ -348,6 +348,9 @@
             "AZURE_AUTHORITY_SETTING": "AZURE_AUTHORITY",
             "DD_API_KEY_SECRET": "dd-api-key",
             "CONNECTION_STRING_SECRET": "connection-string",
+            "integrationTags": {
+              "datadog_cloud_integration": "azure"
+            },
             "commonEnv": [
               {
                 "name": "[variables('STORAGE_CONNECTION_SETTING')]",
@@ -397,6 +400,7 @@
               "type": "Microsoft.Storage/storageAccounts",
               "apiVersion": "2023-01-01",
               "name": "[format('lfostorage{0}', parameters('controlPlaneId'))]",
+              "tags": "[variables('integrationTags')]",
               "kind": "StorageV2",
               "location": "[parameters('controlPlaneLocation')]",
               "properties": {
@@ -431,6 +435,7 @@
               "type": "Microsoft.App/managedEnvironments",
               "apiVersion": "2024-03-01",
               "name": "[format('dd-log-forwarder-env-{0}-{1}', parameters('controlPlaneId'), parameters('controlPlaneLocation'))]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]",
               "properties": {
                 "workloadProfiles": [
@@ -445,6 +450,7 @@
               "type": "Microsoft.App/jobs",
               "apiVersion": "2024-03-01",
               "name": "[variables('resourceTaskName')]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]",
               "identity": {
                 "type": "SystemAssigned"
@@ -492,6 +498,7 @@
               "type": "Microsoft.App/jobs",
               "apiVersion": "2024-03-01",
               "name": "[variables('diagnosticSettingsTaskName')]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]",
               "identity": {
                 "type": "SystemAssigned"
@@ -539,6 +546,7 @@
               "type": "Microsoft.App/jobs",
               "apiVersion": "2024-03-01",
               "name": "[variables('scalingTaskName')]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]",
               "identity": {
                 "type": "SystemAssigned"
@@ -586,6 +594,7 @@
               "type": "Microsoft.App/jobs",
               "apiVersion": "2024-03-01",
               "name": "[variables('deployerTaskName')]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]",
               "identity": {
                 "type": "SystemAssigned"
@@ -691,6 +700,7 @@
               "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
               "apiVersion": "2023-01-31",
               "name": "[format('initialRunIdentity{0}', parameters('controlPlaneId'))]",
+              "tags": "[variables('integrationTags')]",
               "location": "[parameters('controlPlaneLocation')]"
             },
             {

@@ -14,6 +14,12 @@ from .errors import ConfigurationError
 
 MAX_SCANNER_LOCATIONS = 4
 
+RESOURCE_TAGS = [
+    "Datadog=true",
+    "DatadogAgentlessScanner=true",
+    "datadog_cloud_integration=azure",
+]
+
 CONFIG_BASE_DIR = Path.home() / ".datadog-agentless-setup"
 
 DEFAULT_RESOURCE_GROUP = "datadog-agentless-scanner"

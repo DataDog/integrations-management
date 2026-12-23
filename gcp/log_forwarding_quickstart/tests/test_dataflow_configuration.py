@@ -51,7 +51,7 @@ class TestCreateDataflowStagingBucket(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[1],
-            "storage buckets create gs://dataflow-temp-test-project --project test-project --location us-central1 --uniform-bucket-level-access --soft-delete-duration 0s --quiet",
+            "storage buckets create gs://dataflow-temp-test-project --project test-project --labels datadog_cloud_integration=gcp --location us-central1 --uniform-bucket-level-access --soft-delete-duration 0s --quiet",
         )
         self.assertEqual(
             actual_commands[2],
@@ -124,7 +124,7 @@ class TestCreateTopicsWithSubscription(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[1],
-            f"pubsub topics create {PUBSUB_TOPIC_ID} --project test-project --quiet",
+            f"pubsub topics create {PUBSUB_TOPIC_ID} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[2],
@@ -132,7 +132,7 @@ class TestCreateTopicsWithSubscription(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[3],
-            f"pubsub subscriptions create {PUBSUB_TOPIC_ID}-subscription --topic {PUBSUB_TOPIC_ID} --project test-project --quiet",
+            f"pubsub subscriptions create {PUBSUB_TOPIC_ID}-subscription --topic {PUBSUB_TOPIC_ID} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[4],
@@ -148,7 +148,7 @@ class TestCreateTopicsWithSubscription(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[7],
-            f"pubsub topics create {PUBSUB_DEAD_LETTER_TOPIC_ID} --project test-project --quiet",
+            f"pubsub topics create {PUBSUB_DEAD_LETTER_TOPIC_ID} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[8],
@@ -160,7 +160,7 @@ class TestCreateTopicsWithSubscription(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[10],
-            f"pubsub subscriptions create {PUBSUB_DEAD_LETTER_TOPIC_ID}-subscription --topic {PUBSUB_DEAD_LETTER_TOPIC_ID} --project test-project --quiet",
+            f"pubsub subscriptions create {PUBSUB_DEAD_LETTER_TOPIC_ID}-subscription --topic {PUBSUB_DEAD_LETTER_TOPIC_ID} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[11],
@@ -279,7 +279,7 @@ class TestCreateTopicsWithSubscription(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[3],
-            f"pubsub subscriptions create {PUBSUB_TOPIC_ID}-subscription --topic {PUBSUB_TOPIC_ID} --project test-project --quiet",
+            f"pubsub subscriptions create {PUBSUB_TOPIC_ID}-subscription --topic {PUBSUB_TOPIC_ID} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[4],
@@ -373,7 +373,7 @@ class TestCreateSecretManagerEntry(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[1],
-            f"secrets create {SECRET_MANAGER_NAME} --project test-project --quiet",
+            f"secrets create {SECRET_MANAGER_NAME} --project test-project --labels datadog_cloud_integration=gcp --quiet",
         )
         self.assertEqual(
             actual_commands[2],
@@ -833,7 +833,7 @@ class TestCreateDataflowJob(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[2],
-            f"dataflow jobs run {DATAFLOW_JOB_NAME} --gcs-location gs://dataflow-templates-us-central1/latest/Cloud_PubSub_to_Datadog --region us-central1 --project test-project --service-account-email test-sa@project.iam.gserviceaccount.com --staging-location gs://dataflow-temp-test-project --max-workers 5 --num-workers 1 --parameters {expected_params} --quiet --worker-machine-type n1-standard-1",
+            f"dataflow jobs run {DATAFLOW_JOB_NAME} --gcs-location gs://dataflow-templates-us-central1/latest/Cloud_PubSub_to_Datadog --region us-central1 --project test-project --additional-user-labels datadog_cloud_integration=gcp --service-account-email test-sa@project.iam.gserviceaccount.com --staging-location gs://dataflow-temp-test-project --max-workers 5 --num-workers 1 --parameters {expected_params} --quiet --worker-machine-type n1-standard-1",
         )
 
     @patch("gcp_shared.dataflow_configuration.gcloud")
@@ -924,7 +924,7 @@ class TestCreateDataflowJob(unittest.TestCase):
         )
         self.assertEqual(
             actual_commands[2],
-            f"dataflow jobs run {DATAFLOW_JOB_NAME} --gcs-location gs://dataflow-templates-us-central1/latest/Cloud_PubSub_to_Datadog --region us-central1 --project test-project --service-account-email test-sa@project.iam.gserviceaccount.com --staging-location gs://dataflow-temp-test-project --max-workers 5 --num-workers 1 --parameters {expected_params} --quiet --additional-experiments enable_prime",
+            f"dataflow jobs run {DATAFLOW_JOB_NAME} --gcs-location gs://dataflow-templates-us-central1/latest/Cloud_PubSub_to_Datadog --region us-central1 --project test-project --additional-user-labels datadog_cloud_integration=gcp --service-account-email test-sa@project.iam.gserviceaccount.com --staging-location gs://dataflow-temp-test-project --max-workers 5 --num-workers 1 --parameters {expected_params} --quiet --additional-experiments enable_prime",
         )
 
     @patch("gcp_shared.dataflow_configuration.gcloud")
