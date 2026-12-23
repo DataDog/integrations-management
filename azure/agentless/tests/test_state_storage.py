@@ -55,7 +55,7 @@ class TestEnsureResourceGroup:
         create_call = str(mock_execute.call_args_list[1])
         assert "group" in create_call and "create" in create_call
         assert "DatadogAgentlessScanner=true" in create_call
-        assert "datadog_integration_managed=true" in create_call
+        assert "datadog_cloud_integration=azure" in create_call
 
     @patch("azure_agentless_setup.state_storage.execute")
     def test_existing_rg_is_not_retagged(self, mock_execute):

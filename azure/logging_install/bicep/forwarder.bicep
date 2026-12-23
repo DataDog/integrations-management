@@ -95,7 +95,7 @@ var resolvedPrivateDnsZoneId = enableVnetIntegration
   : ''
 
 var integrationTags = {
-  datadog_integration_managed: 'true'
+  datadog_cloud_integration: 'azure'
 }
 
 resource newVnet 'Microsoft.Network/virtualNetworks@2023-11-01' = if (enableVnetIntegration && createNewVnet) {

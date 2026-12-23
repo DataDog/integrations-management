@@ -46,7 +46,7 @@ var DD_API_KEY_SECRET = 'dd-api-key'
 var CONNECTION_STRING_SECRET = 'connection-string'
 
 var integrationTags = {
-  datadog_integration_managed: 'true'
+  datadog_cloud_integration: 'azure'
 }
 
 // CONTROL PLANE RESOURCES

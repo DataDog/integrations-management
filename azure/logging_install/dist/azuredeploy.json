@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "2577429100039395364"
+      "templateHash": "115658085571717799"
     }
   },
   "functions": [
@@ -281,7 +281,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.40.2.10011",
-              "templateHash": "278523249196624099"
+              "templateHash": "1047368520404034058"
             }
           },
           "parameters": {
@@ -349,7 +349,7 @@
             "DD_API_KEY_SECRET": "dd-api-key",
             "CONNECTION_STRING_SECRET": "connection-string",
             "integrationTags": {
-              "datadog_integration_managed": "true"
+              "datadog_cloud_integration": "azure"
             },
             "commonEnv": [
               {

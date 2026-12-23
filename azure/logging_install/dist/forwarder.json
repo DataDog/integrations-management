@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.40.2.10011",
-      "templateHash": "17509818881049709879"
+      "templateHash": "3353313928951595671"
     }
   },
   "parameters": {
@@ -157,7 +157,7 @@
     "resolvedPeSubnetId": "[if(parameters('enableVnetIntegration'), if(parameters('createNewVnet'), resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'pe-subnet'), if(not(equals(parameters('existingStoragePrivateEndpointSubnetId'), '')), parameters('existingStoragePrivateEndpointSubnetId'), parameters('existingInfrastructureSubnetId'))), '')]",
     "resolvedPrivateDnsZoneId": "[if(parameters('enableVnetIntegration'), if(empty(parameters('existingPrivateDnsZoneId')), resourceId('Microsoft.Network/privateDnsZones', format('privatelink.blob.{0}', environment().suffixes.storage)), parameters('existingPrivateDnsZoneId')), '')]",
     "integrationTags": {
-      "datadog_integration_managed": "true"
+      "datadog_cloud_integration": "azure"
     }
   },
   "resources": [
