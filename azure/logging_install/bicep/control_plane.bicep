@@ -45,9 +45,14 @@ var AZURE_AUTHORITY_SETTING = 'AZURE_AUTHORITY'
 var DD_API_KEY_SECRET = 'dd-api-key'
 var CONNECTION_STRING_SECRET = 'connection-string'
 
+var integrationTags = {
+  datadog_cloud_integration: 'azure'
+}
+
 // CONTROL PLANE RESOURCES
 
 resource storageAccount 'Microsoft.Storage/storageAccounts@2023-01-01' = {
+  tags: integrationTags
   name: 'lfostorage${controlPlaneId}'
   kind: 'StorageV2'
   location: controlPlaneLocation
@@ -73,6 +78,7 @@ resource cacheContainer 'Microsoft.Storage/storageAccounts/blobServices/containe
 }
 
 resource deployerTaskEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
+  tags: integrationTags
   name: 'dd-log-forwarder-env-${controlPlaneId}-${controlPlaneLocation}'
   location: controlPlaneLocation
   properties: {
@@ -107,6 +113,7 @@ var commonEnv = [
 
 var resourceTaskName = 'resources-task-${controlPlaneId}'
 resource resourceTask 'Microsoft.App/jobs@2024-03-01' = {
+  tags: integrationTags
   name: resourceTaskName
   location: controlPlaneLocation
   identity: {
@@ -144,6 +151,7 @@ resource resourceTask 'Microsoft.App/jobs@2024-03-01' = {
 
 var diagnosticSettingsTaskName = 'diag-settings-task-${controlPlaneId}'
 resource diagnosticSettingsTask 'Microsoft.App/jobs@2024-03-01' = {
+  tags: integrationTags
   name: diagnosticSettingsTaskName
   location: controlPlaneLocation
   identity: {
@@ -180,6 +188,7 @@ resource diagnosticSettingsTask 'Microsoft.App/jobs@2024-03-01' = {
 
 var scalingTaskName = 'scaling-task-${controlPlaneId}'
 resource scalingTask 'Microsoft.App/jobs@2024-03-01' = {
+  tags: integrationTags
   name: scalingTaskName
   location: controlPlaneLocation
   identity: {
@@ -221,6 +230,7 @@ resource scalingTask 'Microsoft.App/jobs@2024-03-01' = {
 var deployerTaskName = 'deployer-task-${controlPlaneId}'
 
 resource deployerTask 'Microsoft.App/jobs@2024-03-01' = {
+  tags: integrationTags
   name: deployerTaskName
   location: controlPlaneLocation
   identity: {
@@ -288,6 +298,7 @@ resource deployerTaskRole 'Microsoft.Authorization/roleAssignments@2022-04-01' =
 // INITIAL RUN IDENTITY
 
 resource initialRunIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  tags: integrationTags
   name: 'initialRunIdentity${controlPlaneId}'
   location: controlPlaneLocation
 }

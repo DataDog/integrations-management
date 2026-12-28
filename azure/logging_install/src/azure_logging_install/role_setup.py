@@ -24,6 +24,7 @@ from .configuration import Configuration, ControlPlaneType, ControlPlane
 from .constants import (
     CONTAINER_APPS_JOBS_CONTRIBUTOR,
     INITIAL_DEPLOY_IDENTITY_NAME,
+    INTEGRATION_TAG,
     MONITORING_CONTRIBUTOR_ID,
     MONITORING_READER_ID,
     RG_DELETING_POLL_INTERVAL,
@@ -76,6 +77,7 @@ def create_initial_deploy_identity(control_plane_rg: str, control_plane_region: 
         .param("--name", INITIAL_DEPLOY_IDENTITY_NAME)
         .param("--resource-group", control_plane_rg)
         .param("--location", control_plane_region)
+        .param("--tags", INTEGRATION_TAG)
     )
 
 
@@ -362,7 +364,13 @@ def _ensure_resource_group_exists(rg_name: str, sub_id: str, region: str) -> Non
         log.info(f"Resource group {rg_name} already exists in subscription: {sub_id}")
     except (ResourceGroupNotFoundError, ResourceNotFoundError):
         log.info(f"Creating resource group {rg_name} in subscription: {sub_id}")
-        execute(AzCmd("group", "create").param("--name", rg_name).param("--location", region))
+        execute(
+            AzCmd("group", "create")
+            .param("--name", rg_name)
+            .param("--location", region)
+            .param("--subscription", sub_id)
+            .param("--tags", INTEGRATION_TAG)
+        )
 
 
 def grant_subscriptions_permissions(control_plane: ControlPlane, sub_ids: Iterable[str]):

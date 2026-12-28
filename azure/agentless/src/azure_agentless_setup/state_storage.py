@@ -15,7 +15,7 @@ from az_shared.errors import ResourceGroupNotFoundError, ResourceNotFoundError
 from az_shared.execute_cmd import execute
 from common.shell import Cmd
 
-from .config import Config
+from .config import RESOURCE_TAGS, Config
 from .errors import StorageAccountError, wrap_az_errors
 from .rbac import grant_role_to_current_user
 from .reporter import InfoReporter, Reporter
@@ -112,7 +112,7 @@ def create_storage_account(
         .param("--kind", "StorageV2")
         .param("--min-tls-version", "TLS1_2")
         .param("--allow-blob-public-access", "false")
-        .param_list("--tags", ["Datadog=true", "DatadogAgentlessScanner=true"])
+        .param_list("--tags", RESOURCE_TAGS)
     )
 
 
@@ -409,7 +409,7 @@ def ensure_resource_group(resource_group: str, location: str, subscription: str)
         .param("--name", resource_group)
         .param("--location", location)
         .param("--subscription", subscription)
-        .param_list("--tags", ["Datadog=true", "DatadogAgentlessScanner=true"])
+        .param_list("--tags", RESOURCE_TAGS)
     )
 
 

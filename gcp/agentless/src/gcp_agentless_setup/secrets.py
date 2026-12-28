@@ -5,7 +5,7 @@
 
 from typing import Optional
 
-from gcp_shared.gcloud import GcloudCmd, try_gcloud
+from gcp_shared.gcloud import INTEGRATION_LABEL, GcloudCmd, try_gcloud
 from .errors import SecretManagerError
 from .reporter import Reporter, AgentlessStep
 
@@ -67,6 +67,7 @@ def create_secret(project: str, api_key: str) -> None:
         GcloudCmd("secrets", "create")
         .arg(API_KEY_SECRET_NAME)
         .param("--project", project)
+        .param("--labels", INTEGRATION_LABEL)
         .flag("--replication-policy=automatic")
     )
 

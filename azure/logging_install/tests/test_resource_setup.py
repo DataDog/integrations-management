@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import MagicMock
 from unittest.mock import patch as mock_patch
 
-from az_shared.errors import FatalError, ResourceNotFoundError
+from az_shared.errors import FatalError, ResourceGroupNotFoundError, ResourceNotFoundError
 from azure_logging_install import resource_setup
 from azure_logging_install.configuration import Configuration, ControlPlane, ControlPlaneType
 
@@ -58,9 +58,10 @@ class TestResourceSetup(TestCase):
 
     def test_create_resource_group_success(self):
         """Test successful resource group creation"""
+        self.execute_mock.side_effect = [ResourceGroupNotFoundError("Group not found"), None]
         resource_setup.create_resource_group(CONTROL_PLANE_RESOURCE_GROUP, CONTROL_PLANE_REGION)
 
-        self.execute_mock.assert_called_once()
+        self.assertEqual(self.execute_mock.call_count, 2)
         call_args = self.execute_mock.call_args[0][0]
         cmd_str = str(call_args)
 
@@ -68,6 +69,7 @@ class TestResourceSetup(TestCase):
         self.assertIn("create", cmd_str)
         self.assertIn(CONTROL_PLANE_RESOURCE_GROUP, cmd_str)
         self.assertIn(CONTROL_PLANE_REGION, cmd_str)
+        self.assertIn("--tags datadog_cloud_integration=azure", cmd_str)
 
         self.log_mock.info.assert_called_with(
             f"Creating resource group {CONTROL_PLANE_RESOURCE_GROUP} in {CONTROL_PLANE_REGION}"
@@ -75,18 +77,25 @@ class TestResourceSetup(TestCase):
 
     def test_create_resource_group_failure(self):
         """Test resource group creation failure"""
-        self.execute_mock.side_effect = FatalError("Creation failed")
+        self.execute_mock.side_effect = [ResourceGroupNotFoundError("Group not found"), FatalError("Creation failed")]
 
         with self.assertRaises(FatalError):
             resource_setup.create_resource_group(CONTROL_PLANE_RESOURCE_GROUP, CONTROL_PLANE_REGION)
+
+    def test_existing_resource_group_is_reused_without_retagging(self):
+        resource_setup.create_resource_group(CONTROL_PLANE_RESOURCE_GROUP, CONTROL_PLANE_REGION)
+
+        self.execute_mock.assert_called_once()
+        self.assertTrue(str(self.execute_mock.call_args.args[0]).startswith("az group show "))
 
     # ===== Storage Account Tests ===== #
 
     def test_create_storage_account_success(self):
         """Test successful storage account creation"""
+        self.execute_mock.side_effect = [ResourceNotFoundError("Account not found"), None]
         resource_setup.create_storage_account(STORAGE_ACCOUNT_NAME, CONTROL_PLANE_RESOURCE_GROUP, CONTROL_PLANE_REGION)
 
-        self.execute_mock.assert_called_once()
+        self.assertEqual(self.execute_mock.call_count, 2)
         call_args = self.execute_mock.call_args[0][0]
         cmd_str = str(call_args)
 
@@ -98,8 +107,19 @@ class TestResourceSetup(TestCase):
         self.assertIn(CONTROL_PLANE_REGION, cmd_str)
         self.assertIn("Standard_LRS", cmd_str)
         self.assertIn("StorageV2", cmd_str)
+        self.assertIn("--tags datadog_cloud_integration=azure", cmd_str)
 
         self.log_mock.info.assert_called_with(f"Creating storage account {STORAGE_ACCOUNT_NAME}")
+
+    def test_existing_storage_account_is_reused_without_retagging(self):
+        resource_setup.create_storage_account(STORAGE_ACCOUNT_NAME, CONTROL_PLANE_RESOURCE_GROUP, CONTROL_PLANE_REGION)
+
+        self.assertEqual(self.execute_mock.call_count, 2)
+        create_command = str(self.execute_mock.call_args.args[0])
+        self.assertTrue(create_command.startswith("az storage account create "))
+        self.assertIn("--min-tls-version TLS1_2", create_command)
+        self.assertIn("--https-only", create_command)
+        self.assertNotIn("--tags", create_command)
 
     def test_wait_for_storage_account_ready_success(self):
         """Test waiting for storage account to be ready - success"""
@@ -158,6 +178,7 @@ class TestResourceSetup(TestCase):
         self.assertIn(CONTAINER_APP_ENV_NAME, cmd_str)
         self.assertIn(CONTROL_PLANE_RESOURCE_GROUP, cmd_str)
         self.assertIn(CONTROL_PLANE_REGION, cmd_str)
+        self.assertIn("--tags datadog_cloud_integration=azure", cmd_str)
 
     # ===== Blob Container Tests ===== #
 
@@ -226,6 +247,7 @@ class TestResourceSetup(TestCase):
         self.assertIn("containerapp", cmd_str)
         self.assertIn("job", cmd_str)
         self.assertIn("create", cmd_str)
+        self.assertIn("--tags datadog_cloud_integration=azure", cmd_str)
 
     # ===== Control Plane Container App Job Tests ===== #
 
@@ -266,6 +288,7 @@ class TestResourceSetup(TestCase):
         self.assertIn(caj_config.control_plane_env_name, create_cmd)
         self.assertIn("300", create_cmd)
         self.assertIn("*/5 * * * *", create_cmd)
+        self.assertIn("--tags datadog_cloud_integration=azure", create_cmd)
         self.assertIn("MONITORED_SUBSCRIPTIONS", create_cmd)
         self.assertIn("RESOURCE_TAG_FILTERS", create_cmd)
 
@@ -374,6 +397,8 @@ class TestResourceSetup(TestCase):
 
             # Should call execute 3 times: check existence, create app, configure runtime
             self.assertEqual(self.execute_mock.call_count, 3)
+            create_command = str(self.execute_mock.call_args_list[1].args[0])
+            self.assertIn("--tags datadog_cloud_integration=azure", create_command)
 
     # ===== Error Handling Tests ===== #
 
@@ -408,6 +433,7 @@ class TestResourceSetup(TestCase):
         mock_config.control_plane_cache_storage_name = "test-storage"
         mock_config.control_plane.resource_group = "test-rg"
         mock_config.control_plane.region = "test-region"
+        self.execute_mock.side_effect = [ResourceNotFoundError("Account not found"), None]
 
         # Test that configuration properties are used
         resource_setup.create_storage_account(
@@ -416,7 +442,7 @@ class TestResourceSetup(TestCase):
             mock_config.control_plane.region,
         )
 
-        call_args = self.execute_mock.call_args[0][0]
+        call_args = self.execute_mock.call_args_list[1].args[0]
         cmd_str = str(call_args)
 
         self.assertIn("test-storage", cmd_str)

@@ -14,6 +14,7 @@ LFO_PUBLIC_STORAGE_ACCOUNT_URL = "https://ddazurelfo.blob.core.windows.net"
 DATADOG_SITE_PATTERN: Final = r"^(?=.{1,253}$)([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$"
 
 CONTROL_PLANE_CACHE = "control-plane-cache"
+INTEGRATION_TAG: Final = "datadog_cloud_integration=azure"
 INITIAL_DEPLOY_IDENTITY_NAME = "runInitialDeployIdentity"
 STORAGE_ACCOUNT_KEY_FULL_PERMISSIONS = "FULL"
 REQUIRED_RESOURCE_PROVIDERS = [
