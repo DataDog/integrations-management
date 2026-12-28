@@ -13,6 +13,7 @@ from typing import Optional
 from az_shared.errors import (
     ExistenceCheckError,
     FatalError,
+    ResourceGroupNotFoundError,
     ResourceNotFoundError,
     ResourceProviderRegistrationValidationError,
 )
@@ -21,7 +22,19 @@ from az_shared.logs import log
 
 from .az_cmd import AzCmd
 from .configuration import Configuration, ControlPlaneType, ControlPlane, fully_qualified_image
-from .constants import CONTROL_PLANE_CACHE, DEPLOYER_TASK_CRON, DIAGNOSTIC_SETTINGS_TASK_CRON, LFO_PUBLIC_STORAGE_ACCOUNT_URL, MAX_THREAD_POOL_WORKERS, MONITORED_SUBSCRIPTIONS_KEY, PII_SCRUBBER_RULES_KEY, RESOURCE_TAG_FILTERS_KEY, RESOURCES_TASK_CRON, SCALING_TASK_CRON
+from .constants import (
+    CONTROL_PLANE_CACHE,
+    DEPLOYER_TASK_CRON,
+    DIAGNOSTIC_SETTINGS_TASK_CRON,
+    INTEGRATION_TAG,
+    LFO_PUBLIC_STORAGE_ACCOUNT_URL,
+    MAX_THREAD_POOL_WORKERS,
+    MONITORED_SUBSCRIPTIONS_KEY,
+    PII_SCRUBBER_RULES_KEY,
+    RESOURCE_TAG_FILTERS_KEY,
+    RESOURCES_TASK_CRON,
+    SCALING_TASK_CRON,
+)
 
 # =============================================================================
 # Subscription, Resource Group, Storage Account
@@ -29,15 +42,26 @@ from .constants import CONTROL_PLANE_CACHE, DEPLOYER_TASK_CRON, DIAGNOSTIC_SETTI
 
 
 def create_resource_group(control_plane_rg: str, control_plane_region: str):
-    """Create resource group for control plane"""
+    """Create the control plane resource group if it does not exist."""
+    try:
+        execute(AzCmd("group", "show").param("--name", control_plane_rg))
+        log.info(f"Resource group {control_plane_rg} already exists - reusing existing group")
+        return
+    except (ResourceGroupNotFoundError, ResourceNotFoundError):
+        pass
+
     log.info(f"Creating resource group {control_plane_rg} in {control_plane_region}")
-    execute(AzCmd("group", "create").param("--name", control_plane_rg).param("--location", control_plane_region))
+    execute(
+        AzCmd("group", "create")
+        .param("--name", control_plane_rg)
+        .param("--location", control_plane_region)
+        .param("--tags", INTEGRATION_TAG)
+    )
 
 
 def create_storage_account(storage_account_name: str, control_plane_rg: str, control_plane_region: str):
-    """Create storage account for control plane cache"""
-    log.info(f"Creating storage account {storage_account_name}")
-    execute(
+    """Provision the storage account for the control plane cache."""
+    command = (
         AzCmd("storage", "account create")
         .param("--name", storage_account_name)
         .param("--resource-group", control_plane_rg)
@@ -49,6 +73,17 @@ def create_storage_account(storage_account_name: str, control_plane_rg: str, con
         .param("--allow-blob-public-access", "false")
         .flag("--https-only")
     )
+    try:
+        execute(
+            AzCmd("storage", "account show")
+            .param("--name", storage_account_name)
+            .param("--resource-group", control_plane_rg)
+        )
+    except ResourceNotFoundError:
+        command.param("--tags", INTEGRATION_TAG)
+
+    log.info(f"Creating storage account {storage_account_name}")
+    execute(command)
 
 
 def create_blob_container(storage_account_name: str, account_key: str):
@@ -148,6 +183,7 @@ def create_function_app(config: Configuration, name: str):
             .param("--os-type", "Linux")
             .param("--name", name)
             .param("--storage-account", config.control_plane_cache_storage_name)
+            .param("--tags", INTEGRATION_TAG)
             .flag("--assign-identity")
             .flag("--https-only")
         )
@@ -380,6 +416,7 @@ def _create_control_plane_task_container_app_job(config: Configuration, task_nam
         .param("--image", image_name)
         .param("--cpu", "0.5")
         .param("--memory", "1Gi")
+        .param("--tags", INTEGRATION_TAG)
         .flag("--mi-system-assigned")
         .param_list("--env-vars", all_vars)
         .param_list("--secrets", secrets)
@@ -495,6 +532,7 @@ def create_container_app_environment(
         .param("--resource-group", control_plane_resource_group)
         .param("--location", control_plane_location)
         .param("--subscription", control_plane_subscription_id)
+        .param("--tags", INTEGRATION_TAG)
     )
 
 
@@ -543,6 +581,7 @@ def create_deployer_container_app_job(config: Configuration):
         .param("--memory", "1Gi")
         .param("--parallelism", "1")
         .param("--replica-completion-count", "1")
+        .param("--tags", INTEGRATION_TAG)
         .flag("--mi-system-assigned")
         .param_list("--env-vars", env_vars)
         .param_list("--secrets", secrets)
