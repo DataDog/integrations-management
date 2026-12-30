@@ -428,7 +428,7 @@ class Onboarding:
                                  'user management permissions.') from None
             roles = self.fusion('GET', 'Roles?' + urlencode({'filter': 'name eq "DD_INTEGRATION_ROLE"'}))
             role_id = first(roles.get('Resources', [])).get('id')
-            require(role_id, 'Create DD_INTEGRATION_ROLE in Fusion Security Console and mark it Requestable in Manage Role Provisioning Rules; see README.md')
+            require(role_id, 'Create DD_INTEGRATION_ROLE in Fusion Security Console; see README.md')
         if a.epm_app_id:
             self.io.http('GET', a.epm_base_url + '/HyperionPlanning/rest/v3/applications',
                          allowed=range(200, 600), parse_json=False)

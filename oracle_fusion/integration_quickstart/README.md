@@ -35,9 +35,6 @@ Before Fusion onboarding or repair, create a custom role in **Security Console �
 Roles → Create Role**, with code **DD_INTEGRATION_ROLE** and category Default.
 Under Role Hierarchy, add `ESSMonitor`, `ORA_FND_INTEGRATION_SPECIALIST_JOB`, and
 `ORA_FND_INTERNAL_AUDITOR_JOB`, keeping their automatically included sub-roles.
-In **Setup and Maintenance → Manage Role Provisioning Rules**, add a mapping
-starting today with blank conditions. Add the custom role as an Associated Role,
-check **Requestable**, and leave other checkboxes unchecked. Save and Close.
 The script verifies this role; it cannot create it through the Fusion API.
 
 ### Development and tests
