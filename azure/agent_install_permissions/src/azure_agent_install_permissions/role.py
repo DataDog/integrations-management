@@ -208,18 +208,12 @@ def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] 
 
 
 def _read_answer(prompt: str) -> Optional[str]:
-    """Read a line from the user's terminal, even when stdin is a pipe. None if there is no terminal."""
-    if sys.stdin is not None and sys.stdin.isatty():
-        try:
-            return input(prompt)
-        except EOFError:
-            return None
+    """Read a line from the user. None if stdin isn't a terminal or is closed."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        return None
     try:
-        with open("/dev/tty", "r+") as tty:
-            tty.write(prompt)
-            tty.flush()
-            return tty.readline()
-    except OSError:
+        return input(prompt)
+    except EOFError:
         return None
 
 

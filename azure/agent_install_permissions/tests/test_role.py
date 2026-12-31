@@ -301,3 +301,24 @@ def test_has_needed_actions(permissions, expected):
 
 def test_covered_subscriptions_ignores_case():
     assert covered_subscriptions(_definition([f"/subscriptions/{SUB_A.upper()}"]), [SUB_A, SUB_B]) == [SUB_A]
+
+
+@pytest.mark.parametrize("stdin", [None, MagicMock(isatty=lambda: False)], ids=["closed", "pipe"])
+def test_confirm_fallback_without_a_terminal_does_not_ask(stdin, capsys):
+    with (
+        patch(f"{MODULE}.sys.stdin", stdin),
+        patch("builtins.input") as input_,
+        patch("builtins.open", side_effect=AssertionError("opened a file")),
+    ):
+        assert confirm_fallback([SUB_A]) is None
+    input_.assert_not_called()
+    assert "No terminal to confirm with" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("typed, expected", [("y", True), (EOFError, None)])
+def test_confirm_fallback_reads_the_terminal(typed, expected):
+    with (
+        patch(f"{MODULE}.sys.stdin", MagicMock(isatty=lambda: True)),
+        patch("builtins.input", side_effect=[typed]),
+    ):
+        assert confirm_fallback([SUB_A]) is expected
