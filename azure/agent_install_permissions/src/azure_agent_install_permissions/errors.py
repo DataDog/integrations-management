@@ -25,6 +25,7 @@ ROLE_MISSING_ACTIONS = (
     f"The {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs, and you can't update it. "
     "Ask someone who can create custom roles on every subscription it covers to run this command."
 )
+ROLE_MISSING_ACTIONS_REASON = f"the {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs"
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 # The Azure sign-in itself is unusable, so every other subscription would fail the same way.
 SIGN_IN_ERRORS = (RefreshTokenError, InteractiveAuthenticationRequiredError)
@@ -133,6 +134,11 @@ class FallbackDeclinedError(UserActionRequiredError):
             else f"You can't create the {CUSTOM_ROLE_NAME} custom role on {_shorten(subscriptions)}, and {declined}. "
             f"{ADMIN_HINT}",
         )
+
+
+class RoleMissingActionsError(UserActionRequiredError):
+    def __init__(self):
+        super().__init__(ROLE_MISSING_ACTIONS_REASON, ROLE_MISSING_ACTIONS)
 
 
 class CustomRoleNameConflictError(UserActionRequiredError):

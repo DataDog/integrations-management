@@ -32,6 +32,7 @@ from .errors import (
     ADMIN_HINT,
     RETRY_HINT,
     ROLE_MISSING_ACTIONS,
+    ROLE_MISSING_ACTIONS_REASON,
     SHARED_ROLE_HINT,
     SIGN_IN_ERRORS,
     CustomRoleNameConflictError,
@@ -39,6 +40,7 @@ from .errors import (
     NoSubscriptionGrantedError,
     NoSubscriptionsError,
     NoUsableSubscriptionError,
+    RoleMissingActionsError,
     RoleSetupError,
     RoleWriteDeniedError,
     SharedRoleWriteDeniedError,
@@ -142,7 +144,8 @@ def _prepare_role(
     """Set up the custom role, and offer the built-in fallback where it can't be used.
 
     Raises:
-        CustomRoleNameConflictError, RoleSetupError, FallbackDeclinedError: If that leaves no subscription with access.
+        CustomRoleNameConflictError, RoleSetupError, RoleMissingActionsError, FallbackDeclinedError: If that leaves no
+            subscription with access.
     """
     needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
     holds_custom = [s for s, a in access.items() if a.existing_role == CUSTOM_ROLE_NAME]
@@ -196,9 +199,11 @@ def _prepare_role(
             "subscriptions": role_subs + [s for s in custom_subs if s not in role_subs] if result else custom_subs,
         }
     plan.targets.update({s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs})
-    if holds_custom and existing and not has_needed_actions(existing) and not result and not role_error:
-        reporter.warning(ROLE_MISSING_ACTIONS)
-        warnings.append(ROLE_MISSING_ACTIONS)
+    if holds_custom and existing and not has_needed_actions(existing) and not result:
+        plan.failures.update({s: ROLE_MISSING_ACTIONS_REASON for s in holds_custom})
+        if not role_error:
+            reporter.warning(ROLE_MISSING_ACTIONS)
+            warnings.append(ROLE_MISSING_ACTIONS)
 
     if fallback_subs:
         blocked = (
@@ -228,10 +233,12 @@ def _prepare_role(
             separator = ", and" if shared_role_reason else " here and"
             plan.failures.update({s: f"{blocked}{separator} {declined}" for s in fallback_subs})
 
-    if not plan.targets and not any(a.existing_role for a in access.values()):
-        raise role_error or FallbackDeclinedError(
-            fallback_subs, no_terminal=answer is None, shared_role_reason=shared_role_reason
-        )
+    if not plan.targets and not any(a.existing_role and s not in plan.failures for s, a in access.items()):
+        if role_error:
+            raise role_error
+        if not fallback_subs:
+            raise RoleMissingActionsError()
+        raise FallbackDeclinedError(fallback_subs, no_terminal=answer is None, shared_role_reason=shared_role_reason)
 
     if warnings:
         outcome.status = Status.WARN
@@ -242,7 +249,7 @@ def _prepare_role(
         outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
     else:
         outcome.message = "No role changes needed: Datadog already has access everywhere you can grant it"
-    if not needs_grant:
+    if not needs_grant and not plan.failures:
         reporter.success("Datadog already has access on every subscription it can be given access on")
     return plan
 
@@ -263,10 +270,12 @@ def _grant(
     for sub, a in access.items():
         if sub in results:
             continue
-        if a.existing_role:
+        if sub in plan.failures:
+            results[sub] = AssignmentResult(FAILED, a.existing_role, plan.failures[sub])
+        elif a.existing_role:
             results[sub] = AssignmentResult(ALREADY_ASSIGNED, a.existing_role)
         else:
-            results[sub] = AssignmentResult(FAILED, None, a.error or plan.failures.get(sub, NO_ASSIGN_REASON))
+            results[sub] = AssignmentResult(FAILED, None, a.error or NO_ASSIGN_REASON)
     results = {sub: results[sub] for sub in access}
     outcome.metadata["subscriptions"] = {sub: r.to_metadata() for sub, r in results.items()}
     _print_results(reporter, results)

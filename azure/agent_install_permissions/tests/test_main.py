@@ -30,6 +30,7 @@ from azure_agent_install_permissions.errors import (
     NoSubscriptionsError,
     NoUsableSubscriptionError,
     ROLE_MISSING_ACTIONS,
+    RoleMissingActionsError,
     RoleSetupError,
     RoleWriteDeniedError,
     ServicePrincipalNotFoundError,
@@ -623,18 +624,51 @@ def test_unreadable_role_offers_vm_contributor():
     assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
 
 
-@pytest.mark.parametrize("can_create_roles", [True, False])
-def test_warns_when_datadog_holds_a_role_missing_actions_that_the_user_cannot_repair(can_create_roles):
+MISSING_ACTIONS_REASON = f"the {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs"
+
+
+@pytest.mark.parametrize(
+    "error, message",
+    [
+        (RoleWriteDeniedError("denied"), ROLE_MISSING_ACTIONS),
+        (RuntimeError("stderr: ERROR: (InternalServerError) boom"), "InternalServerError: boom"),
+    ],
+    ids=["denied", "other-failure"],
+)
+@pytest.mark.parametrize("fallback_elsewhere", [True, False], ids=["mixed", "all-failed"])
+def test_subscription_with_a_role_missing_actions_fails_when_it_cannot_be_repaired(error, message, fallback_elsewhere):
+    access = {SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)}
+    if fallback_elsewhere:
+        access[SUB_B] = SubscriptionAccess(True, False, FALLBACK_ROLE_NAME)
+    flow = Flow(access, existing=_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]))
+    flow.ensure_custom_role.side_effect = error
+    if not fallback_elsewhere:
+        with pytest.raises((RoleMissingActionsError, RoleSetupError)):
+            flow.run()
+        assert flow.final("role")[0] == Status.USER_ACTIONABLE_ERROR
+        assert message in flow.message("role")
+        assert "done" not in flow.reported_steps()
+        return
+
+    results = flow.run()
+    assert flow.final("role")[0] == Status.WARN
+    assert message in flow.message("role")
+    assert results[SUB_A] == AssignmentResult(FAILED, CUSTOM_ROLE_NAME, MISSING_ACTIONS_REASON)
+    assert results[SUB_B].result == ALREADY_ASSIGNED
+    assert flow.final("assign")[0] == Status.WARN
+    assert f"{SUB_A} ({MISSING_ACTIONS_REASON})" in flow.message("assign")
+    assert flow.message("done") == "Datadog can install the Agent on VMs in 1 subscription(s)"
+
+
+def test_someone_who_cannot_create_roles_is_told_when_the_role_is_missing_actions(capsys):
     flow = Flow(
-        {SUB_A: SubscriptionAccess(True, can_create_roles, CUSTOM_ROLE_NAME)},
+        {SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME)},
         existing=_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]),
     )
-    flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
-    flow.run()
-
-    assert flow.final("role")[0] == Status.WARN
+    with pytest.raises(RoleMissingActionsError):
+        flow.run()
     assert flow.message("role") == ROLE_MISSING_ACTIONS
-    assert flow.final("done")[0] == Status.FINISHED
+    assert "already has access on every subscription" not in capsys.readouterr().out
 
 
 def test_page_lists_a_few_failures_and_the_terminal_lists_them_all(capsys):
