@@ -24,15 +24,22 @@ def test_status_api_errors_warn_once_and_keep_reporting(capsys):
     assert capsys.readouterr().err.count("Couldn't report progress to Datadog") == 1
 
 
-def test_status_api_timeout_stops_reporting(capsys):
+def test_status_api_timeout_only_skips_in_progress_reports(capsys):
     status = MagicMock()
     status.report.side_effect = socket.timeout("timed out")
     reporter = Reporter("wf", status_reporter=status)
     with reporter.step(Step.LOGIN):
         pass
+    with pytest.raises(ValueError), reporter.step(Step.PREFLIGHT):
+        raise ValueError("boom")
     reporter.done("Done")
 
-    assert status.report.call_count == 1
+    assert [c.args[:2] for c in status.report.call_args_list] == [
+        ("login", Status.IN_PROGRESS),
+        ("login", Status.FINISHED),
+        ("preflight", Status.FAILED),
+        ("done", Status.FINISHED),
+    ]
     assert capsys.readouterr().err.count("Couldn't report progress to Datadog") == 1
 
 

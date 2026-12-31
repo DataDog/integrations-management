@@ -76,11 +76,11 @@ class Reporter:
         self.status = status_reporter or PageStatusReporter(WORKFLOW_TYPE, workflow_id)
         self._step_number = 0
         self._report_failed = False
-        self._reporting_stopped = False
+        self._skip_in_progress = False
 
     def _report(self, step: Step, status: Status, message: str, metadata: Optional[dict] = None) -> None:
         """Best effort: an outage of the workflow-status API must not stop the grant itself."""
-        if self._reporting_stopped:
+        if self._skip_in_progress and status is Status.IN_PROGRESS:
             return
         try:
             self.status.report(step.value, status, message, metadata or None)
@@ -88,9 +88,10 @@ class Reporter:
             if not self._report_failed:
                 self._report_failed = True
                 print("    ⚠ Couldn't report progress to Datadog. Setup continues.", file=sys.stderr)
-            # Each report would wait for the full timeout again, so stop trying once the API hangs.
+            # Each report can wait for the full timeout again, so once the API hangs only send how each step ended.
+            # Without those, the Datadog page would wait forever.
             if _is_timeout(e):
-                self._reporting_stopped = True
+                self._skip_in_progress = True
 
     @contextmanager
     def step(self, step: Step) -> Generator[StepOutcome, None, None]:
