@@ -163,11 +163,14 @@ def test_find_service_principal_other_failures(execute_json, error, expected):
         ([], None),
         ([_assignment(CUSTOM_ROLE_ID, f"/subscriptions/{SUB}")], CUSTOM_ROLE_NAME),
         ([_assignment(FALLBACK_ROLE_ID, "/providers/Microsoft.Management/managementGroups/mg")], FALLBACK_ROLE_NAME),
-        ([_assignment(FALLBACK_ROLE_ID, "/"), _assignment(CUSTOM_ROLE_ID, f"/subscriptions/{SUB}")], CUSTOM_ROLE_NAME),
+        (
+            [_assignment(FALLBACK_ROLE_ID, "/"), _assignment(CUSTOM_ROLE_ID, f"/subscriptions/{SUB}")],
+            FALLBACK_ROLE_NAME,
+        ),
         ([_assignment(CUSTOM_ROLE_ID, f"/subscriptions/{SUB}/resourceGroups/rg")], None),
         ([_assignment("acdd72a7-3385-48ef-bd42-f606fba81ae7", f"/subscriptions/{SUB}")], None),
     ],
-    ids=["none", "custom", "fallback-inherited", "prefers-custom", "resource-group-only", "other-role"],
+    ids=["none", "custom", "fallback-inherited", "prefers-fallback", "resource-group-only", "other-role"],
 )
 @patch(f"{MODULE}.execute_json")
 def test_get_existing_role(execute_json, assignments, expected):

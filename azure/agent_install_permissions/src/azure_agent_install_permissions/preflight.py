@@ -148,10 +148,11 @@ def get_existing_role(subscription_id: str, principal_id: str) -> Optional[str]:
         for a in assignments
         if _applies_to_subscription(a["properties"].get("scope", ""), scope)
     }
-    if CUSTOM_ROLE_ID in role_ids:
-        return CUSTOM_ROLE_NAME
+    # The fallback is enough on its own, while the custom role may be missing actions.
     if FALLBACK_ROLE_ID in role_ids:
         return FALLBACK_ROLE_NAME
+    if CUSTOM_ROLE_ID in role_ids:
+        return CUSTOM_ROLE_NAME
     return None
 
 
