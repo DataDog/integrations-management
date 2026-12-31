@@ -177,6 +177,7 @@ def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] 
     Returns "created", "updated" or "unchanged".
 
     Raises:
+        AccessError: If Azure denies reading the role across the tenant.
         SharedRoleWriteDeniedError: If the role also covers subscriptions the user can't write it on.
         RoleWriteDeniedError: If Azure denies writing the role for another reason, even though the permission check
             allowed it.

@@ -15,7 +15,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
-from az_shared.errors import InputParamValidationError, UserActionRequiredError
+from az_shared.errors import AccessError, InputParamValidationError, UserActionRequiredError
 from az_shared.logs import log as shared_log
 from az_shared.script_status import Status
 from common.datadog_validation import validate_api_key, validate_app_key
@@ -156,7 +156,9 @@ def _prepare_role(
     warnings = []
     role_error: Optional[UserActionRequiredError] = None
     answer: Optional[bool] = None
-    shared_role_reason: Optional[str] = None
+    blocked = "you can't create custom roles"
+    role_reason: Optional[str] = None
+    hint = ADMIN_HINT
     result: Optional[str] = None
 
     existing = _read_custom_role(reporter) if needs_grant or holds_custom else None
@@ -166,15 +168,21 @@ def _prepare_role(
     if role_subs:
         try:
             result = ensure_custom_role(role_subs)
-        except RoleWriteDeniedError as e:
+        except (RoleWriteDeniedError, AccessError) as e:
             if all(s in custom_subs for s in can_write):
-                reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role")
+                reporter.info(f"Azure denied reading or updating the {CUSTOM_ROLE_NAME} role")
             elif isinstance(e, SharedRoleWriteDeniedError):
-                shared_role_reason = e.reason
+                role_reason = e.reason
+                blocked = f"you can't update the {CUSTOM_ROLE_NAME} role because {e.reason}"
+                hint = SHARED_ROLE_HINT
                 reporter.warning(f"You can't update the {CUSTOM_ROLE_NAME} role: {e.reason}")
                 reporter.info(SHARED_ROLE_HINT)
+            elif isinstance(e, AccessError):
+                role_reason = "you can't read it"
+                blocked = f"you can't read the {CUSTOM_ROLE_NAME} role"
+                reporter.warning(f"Azure denied reading the {CUSTOM_ROLE_NAME} role")
             else:
-                reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
+                reporter.warning(f"Azure denied creating or updating the {CUSTOM_ROLE_NAME} role")
         except SIGN_IN_ERRORS:
             raise
         except Exception as e:
@@ -206,12 +214,6 @@ def _prepare_role(
             warnings.append(ROLE_MISSING_ACTIONS)
 
     if fallback_subs:
-        blocked = (
-            f"you can't update the {CUSTOM_ROLE_NAME} role because {shared_role_reason}"
-            if shared_role_reason
-            else "you can't create custom roles"
-        )
-        hint = SHARED_ROLE_HINT if shared_role_reason else ADMIN_HINT
         answer = confirm(fallback_subs)
         if answer:
             reporter.warning(f"Using {FALLBACK_ROLE_NAME} on {len(fallback_subs)} subscription(s)")
@@ -230,7 +232,7 @@ def _prepare_role(
             warnings.append(
                 f"{blocked[0].upper()}{blocked[1:]} and {declined} on {len(fallback_subs)} subscription(s). {hint}"
             )
-            separator = ", and" if shared_role_reason else " here and"
+            separator = ", and" if role_reason else " here and"
             plan.failures.update({s: f"{blocked}{separator} {declined}" for s in fallback_subs})
 
     if not plan.targets and not any(a.existing_role and s not in plan.failures for s, a in access.items()):
@@ -238,7 +240,7 @@ def _prepare_role(
             raise role_error
         if not fallback_subs:
             raise RoleMissingActionsError()
-        raise FallbackDeclinedError(fallback_subs, no_terminal=answer is None, shared_role_reason=shared_role_reason)
+        raise FallbackDeclinedError(fallback_subs, no_terminal=answer is None, role_reason=role_reason, hint=hint)
 
     if warnings:
         outcome.status = Status.WARN

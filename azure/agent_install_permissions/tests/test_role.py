@@ -148,6 +148,14 @@ def test_write_denied(_execute, _find):
         ensure_custom_role([SUB_A])
 
 
+@patch(f"{MODULE}.execute")
+@patch(f"{MODULE}.execute_json", side_effect=AccessError("(AuthorizationFailed) denied"))
+def test_read_denied_writes_nothing(_execute_json, execute):
+    with pytest.raises(AccessError):
+        ensure_custom_role([SUB_A])
+    execute.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "detail",
     [

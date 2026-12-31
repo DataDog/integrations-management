@@ -82,5 +82,5 @@ def test_format_failures_lists_the_first_five(count, suffix):
 
 @pytest.mark.parametrize("reason", [None, "it also covers others"])
 def test_declined_fallback_lists_the_first_five_subscriptions(reason):
-    message = FallbackDeclinedError([f"s{i}" for i in range(7)], shared_role_reason=reason).user_action_message
+    message = FallbackDeclinedError([f"s{i}" for i in range(7)], role_reason=reason).user_action_message
     assert "s0, s1, s2, s3, s4 and 2 more" in message

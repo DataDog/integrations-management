@@ -294,12 +294,27 @@ def test_role_failure_with_nothing_else_stops():
     flow.assign_roles.assert_not_called()
 
 
-def test_role_read_denied_is_reported_without_the_command():
-    flow = Flow({SUB_A: CAN_CREATE})
-    flow.ensure_custom_role.side_effect = AccessError("Insufficient permissions when executing 'az rest -u x'")
-    with pytest.raises(RoleSetupError) as e:
+@pytest.mark.parametrize("answer", [True, False])
+def test_role_read_denied_offers_vm_contributor(answer):
+    denied = AccessError("Insufficient permissions when executing 'az rest -u x'")
+    flow = Flow({SUB_A: CAN_CREATE}, confirm=answer)
+    flow.get_role_definition.side_effect = denied
+    flow.ensure_custom_role.side_effect = denied
+    if answer:
         flow.run()
-    assert "az rest" not in e.value.user_action_message
+        assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+        assert flow.message("role") == (
+            f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s): you can't read the {CUSTOM_ROLE_NAME} role. "
+            "It grants more than Datadog needs."
+        )
+    else:
+        with pytest.raises(FallbackDeclinedError):
+            flow.run()
+        assert flow.message("role").startswith(
+            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: you can't read it. "
+            f"Also, you chose not to use {FALLBACK_ROLE_NAME} instead. "
+        )
+    flow.confirm.assert_called_once_with([SUB_A])
     assert "az rest" not in flow.message("role")
 
 
