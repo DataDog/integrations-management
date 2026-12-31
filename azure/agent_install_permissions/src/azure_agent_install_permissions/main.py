@@ -31,6 +31,7 @@ from .constants import (
 from .errors import (
     ADMIN_HINT,
     RETRY_HINT,
+    ROLE_MISSING_ACTIONS,
     SHARED_ROLE_HINT,
     SIGN_IN_ERRORS,
     CustomRoleNameConflictError,
@@ -46,7 +47,13 @@ from .errors import (
 )
 from .preflight import ServicePrincipal, SubscriptionAccess, check_subscriptions, check_tenant, find_service_principal
 from .reporter import Reporter, Step, StepOutcome
-from .role import confirm_fallback, ensure_custom_role
+from .role import (
+    confirm_fallback,
+    covered_subscriptions,
+    ensure_custom_role,
+    get_role_definition,
+    has_needed_actions,
+)
 
 DECLINED = f"chose not to use {FALLBACK_ROLE_NAME}"
 NO_TERMINAL = f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
@@ -115,47 +122,56 @@ def _check_access(
     return access
 
 
+def _read_custom_role(reporter: Reporter) -> Optional[dict]:
+    """The custom role as it is before this run. None if it doesn't exist or can't be read."""
+    try:
+        return get_role_definition()
+    except SIGN_IN_ERRORS:
+        raise
+    except Exception as e:
+        reporter.warning(f"Couldn't check the existing {CUSTOM_ROLE_NAME} role: {describe_error(e)}")
+        return None
+
+
 def _prepare_role(
     access: dict[str, SubscriptionAccess],
     confirm: Callable[[list[str]], Optional[bool]],
     reporter: Reporter,
     outcome: StepOutcome,
 ) -> RolePlan:
-    """Set up the custom role, and offer the built-in fallback where the user can't create it.
+    """Set up the custom role, and offer the built-in fallback where it can't be used.
 
     Raises:
         CustomRoleNameConflictError, RoleSetupError, FallbackDeclinedError: If that leaves no subscription with access.
     """
     needs_grant = [s for s, a in access.items() if not a.existing_role and a.can_assign_roles]
-    custom_subs = [s for s in needs_grant if access[s].can_create_roles]
-    fallback_subs = [s for s in needs_grant if not access[s].can_create_roles]
+    holds_custom = [s for s, a in access.items() if a.existing_role == CUSTOM_ROLE_NAME]
+    can_write = [s for s in needs_grant if access[s].can_create_roles]
     # Subscriptions that already hold the custom role are included so a run also repairs a drifted definition.
-    role_subs = custom_subs + [
-        s for s, a in access.items() if a.existing_role == CUSTOM_ROLE_NAME and a.can_create_roles
-    ]
+    role_subs = can_write + [s for s in holds_custom if access[s].can_create_roles]
     plan = RolePlan()
     warnings = []
     role_error: Optional[UserActionRequiredError] = None
     answer: Optional[bool] = None
     shared_role_reason: Optional[str] = None
+    result: Optional[str] = None
+
+    existing = _read_custom_role(reporter) if needs_grant or holds_custom else None
+    # A role that already covers a subscription can be assigned there by someone who can't change the role.
+    custom_subs = covered_subscriptions(existing, needs_grant) if existing and has_needed_actions(existing) else []
 
     if role_subs:
         try:
             result = ensure_custom_role(role_subs)
         except RoleWriteDeniedError as e:
-            if custom_subs:
-                if isinstance(e, SharedRoleWriteDeniedError):
-                    shared_role_reason = e.reason
-                    reporter.warning(f"You can't update the {CUSTOM_ROLE_NAME} role: {e.reason}")
-                    reporter.info(SHARED_ROLE_HINT)
-                else:
-                    reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
-                fallback_subs = custom_subs + fallback_subs
-                custom_subs = []
+            if all(s in custom_subs for s in can_write):
+                reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role")
+            elif isinstance(e, SharedRoleWriteDeniedError):
+                shared_role_reason = e.reason
+                reporter.warning(f"You can't update the {CUSTOM_ROLE_NAME} role: {e.reason}")
+                reporter.info(SHARED_ROLE_HINT)
             else:
-                # Every subscription that needs the role already holds it, so an update Azure won't let this user
-                # write doesn't block anything.
-                reporter.info(f"Azure denied updating the {CUSTOM_ROLE_NAME} role; Datadog already holds it")
+                reporter.warning(f"Azure denied creating the {CUSTOM_ROLE_NAME} role")
         except SIGN_IN_ERRORS:
             raise
         except Exception as e:
@@ -163,17 +179,26 @@ def _prepare_role(
             role_error = e if isinstance(e, CustomRoleNameConflictError) else RoleSetupError(reason)
             reporter.error(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}")
             warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}.")
-            plan.failures.update({s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in custom_subs})
-            custom_subs = []
+            plan.failures.update(
+                {s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in can_write if s not in custom_subs}
+            )
         else:
             reporter.success(f"{CUSTOM_ROLE_NAME} role {result}")
-            outcome.metadata["custom_role"] = {
-                "name": CUSTOM_ROLE_NAME,
-                "role_definition_id": CUSTOM_ROLE_ID,
-                "result": result,
-                "subscriptions": role_subs,
-            }
+            # The update kept the scopes the role had and gave it every needed action.
+            already_covered = covered_subscriptions(existing, needs_grant) if existing else []
+            custom_subs = [s for s in needs_grant if s in can_write or s in already_covered]
+    fallback_subs = [s for s in needs_grant if s not in custom_subs and s not in plan.failures]
+    if custom_subs or result:
+        outcome.metadata["custom_role"] = {
+            "name": CUSTOM_ROLE_NAME,
+            "role_definition_id": CUSTOM_ROLE_ID,
+            "result": result or "unchanged",
+            "subscriptions": role_subs + [s for s in custom_subs if s not in role_subs] if result else custom_subs,
+        }
     plan.targets.update({s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs})
+    if holds_custom and existing and not has_needed_actions(existing) and not result and not role_error:
+        reporter.warning(ROLE_MISSING_ACTIONS)
+        warnings.append(ROLE_MISSING_ACTIONS)
 
     if fallback_subs:
         blocked = (
@@ -211,7 +236,7 @@ def _prepare_role(
     if warnings:
         outcome.status = Status.WARN
         outcome.message = " ".join(warnings)
-    elif role_subs:
+    elif custom_subs or result:
         outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
     elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):
         outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"

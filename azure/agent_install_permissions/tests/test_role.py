@@ -24,8 +24,10 @@ from azure_agent_install_permissions.errors import (
 )
 from azure_agent_install_permissions.role import (
     confirm_fallback,
+    covered_subscriptions,
     ensure_custom_role,
     get_role_definition,
+    has_needed_actions,
     wait_for_role_definition,
 )
 
@@ -272,3 +274,22 @@ def test_wait_treats_a_failed_read_as_not_visible_yet(get_role_definition):
 def test_wait_stops_when_the_sign_in_expired(_get_role_definition):
     with pytest.raises(RefreshTokenError):
         wait_for_role_definition([SUB_A], sleep=lambda _: None)
+
+
+@pytest.mark.parametrize(
+    "permissions, expected",
+    [
+        ([{"actions": CUSTOM_ROLE_ACTIONS}], True),
+        ([{"actions": ["Microsoft.Compute/*"], "notActions": None}], True),
+        ([{"actions": CUSTOM_ROLE_ACTIONS[1:]}], False),
+        ([{"actions": CUSTOM_ROLE_ACTIONS, "notActions": ["Microsoft.Compute/virtualMachines/read"]}], False),
+        ([], False),
+    ],
+    ids=["exact", "wildcard", "missing", "not-action", "none"],
+)
+def test_has_needed_actions(permissions, expected):
+    assert has_needed_actions(_definition([], permissions=permissions)) is expected
+
+
+def test_covered_subscriptions_ignores_case():
+    assert covered_subscriptions(_definition([f"/subscriptions/{SUB_A.upper()}"]), [SUB_A, SUB_B]) == [SUB_A]

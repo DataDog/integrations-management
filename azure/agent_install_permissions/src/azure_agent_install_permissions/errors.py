@@ -21,6 +21,10 @@ SHARED_ROLE_HINT = (
     "If one of them no longer exists, remove it from the role's assignable scopes."
 )
 RETRY_HINT = "Fix the problems listed, then generate a new command in Datadog and run it."
+ROLE_MISSING_ACTIONS = (
+    f"The {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs, and you can't update it. "
+    "Ask someone who can create custom roles on every subscription it covers to run this command."
+)
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 # The Azure sign-in itself is unusable, so every other subscription would fail the same way.
 SIGN_IN_ERRORS = (RefreshTokenError, InteractiveAuthenticationRequiredError)

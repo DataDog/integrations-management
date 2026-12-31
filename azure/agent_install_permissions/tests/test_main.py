@@ -19,6 +19,7 @@ from common.datadog_validation import InvalidAPIKeyError, InvalidAppKeyError
 from azure_agent_install_permissions.assign import ALREADY_ASSIGNED, FAILED, GRANTED, AssignmentResult
 from azure_agent_install_permissions.config import Config
 from azure_agent_install_permissions.constants import (
+    CUSTOM_ROLE_ACTIONS,
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
@@ -28,6 +29,7 @@ from azure_agent_install_permissions.errors import (
     NoSubscriptionGrantedError,
     NoSubscriptionsError,
     NoUsableSubscriptionError,
+    ROLE_MISSING_ACTIONS,
     RoleSetupError,
     RoleWriteDeniedError,
     ServicePrincipalNotFoundError,
@@ -57,14 +59,25 @@ def _config(subscriptions):
     return Config("client", "tenant", subscriptions, "api", "app", "datadoghq.com", "wf")
 
 
+def _role(subscriptions, actions=CUSTOM_ROLE_ACTIONS, description=""):
+    return {
+        "properties": {
+            "description": description,
+            "permissions": [{"actions": actions, "notActions": []}],
+            "assignableScopes": [f"/subscriptions/{s}" for s in subscriptions],
+        }
+    }
+
+
 class Flow:
     """Patches Azure calls for one run() and records what was reported."""
 
-    def __init__(self, access, confirm=False, role_result="created", assign_result=None):
+    def __init__(self, access, confirm=False, role_result="created", assign_result=None, existing=None):
         self.access = access
         self.status = MagicMock()
         self.reporter = Reporter("wf", status_reporter=self.status)
         self.confirm = MagicMock(return_value=confirm)
+        self.get_role_definition = MagicMock(return_value=existing)
         self.ensure_custom_role = MagicMock(return_value=role_result)
         self.assign_roles = MagicMock(
             side_effect=assign_result
@@ -76,6 +89,7 @@ class Flow:
             patch(f"{MODULE}.check_tenant", return_value="tenant"),
             patch(f"{MODULE}.find_service_principal", return_value=ServicePrincipal("sp", "Datadog")),
             patch(f"{MODULE}.check_subscriptions", return_value=self.access),
+            patch(f"{MODULE}.get_role_definition", self.get_role_definition),
             patch(f"{MODULE}.ensure_custom_role", self.ensure_custom_role),
             patch(f"{MODULE}.assign_roles", self.assign_roles),
         ):
@@ -355,15 +369,15 @@ def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted(
     )
 
 
-def test_role_write_denied_while_repairing_drift_is_not_a_problem():
+def test_role_write_denied_is_not_a_problem_when_only_the_description_drifted():
     holds_role = SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)
-    flow = Flow({SUB_A: holds_role, SUB_B: holds_role})
+    flow = Flow({SUB_A: holds_role, SUB_B: holds_role}, existing=_role([SUB_A, SUB_B], description="Old"))
     flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
     results = flow.run()
 
     flow.confirm.assert_not_called()
     assert flow.final("role")[0] == Status.FINISHED
-    assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
+    assert flow.message("role") == "No role changes needed: Datadog already has access everywhere you can grant it"
     assert results[SUB_B].result == ALREADY_ASSIGNED
     assert results[SUB_A].result == ALREADY_ASSIGNED
     assert flow.final("done")[0] == Status.FINISHED
@@ -547,6 +561,80 @@ def test_closing_the_shell_reports_the_running_step_as_cancelled(signum):
         signal.signal(signum, previous)
     assert exit_.value.code == 130
     assert flow.status.report.call_args.args[:2] == ("role", Status.CANCELLED)
+
+
+def test_role_that_already_covers_the_subscriptions_is_used_by_someone_who_cannot_create_roles():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN, SUB_B: CAN_ONLY_ASSIGN}, existing=_role([SUB_A.upper(), SUB_B]))
+    flow.run()
+
+    flow.ensure_custom_role.assert_not_called()
+    flow.confirm.assert_not_called()
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME, SUB_B: CUSTOM_ROLE_NAME}
+    status, metadata = flow.final("role")
+    assert status == Status.FINISHED
+    assert metadata["custom_role"]["result"] == "unchanged"
+    assert metadata["custom_role"]["subscriptions"] == [SUB_A, SUB_B]
+    assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
+
+
+@pytest.mark.parametrize("error", [SharedRoleWriteDeniedError("denied", [SUB_C]), RoleWriteDeniedError("denied")])
+def test_only_uncovered_subscriptions_fall_back_when_the_role_cannot_be_updated(error):
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_CREATE}, confirm=True, existing=_role([SUB_A, SUB_C]))
+    flow.ensure_custom_role.side_effect = error
+    flow.run()
+
+    flow.confirm.assert_called_once_with([SUB_B])
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME, SUB_B: FALLBACK_ROLE_NAME}
+
+
+def test_covered_subscription_is_still_granted_when_updating_the_role_fails():
+    flow = Flow({SUB_A: CAN_CREATE, SUB_B: CAN_CREATE}, existing=_role([SUB_A]))
+    flow.ensure_custom_role.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
+    results = flow.run()
+
+    flow.confirm.assert_not_called()
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME}
+    assert "InternalServerError: boom" in results[SUB_B].error
+
+
+def test_role_repaired_in_this_run_is_used_where_the_user_cannot_create_roles():
+    flow = Flow(
+        {SUB_A: CAN_CREATE, SUB_B: CAN_ONLY_ASSIGN},
+        role_result="updated",
+        existing=_role([SUB_B], actions=CUSTOM_ROLE_ACTIONS[:3]),
+    )
+    flow.run()
+
+    flow.confirm.assert_not_called()
+    assert flow.targets() == {SUB_A: CUSTOM_ROLE_NAME, SUB_B: CUSTOM_ROLE_NAME}
+    assert flow.final("role")[1]["custom_role"]["subscriptions"] == [SUB_A, SUB_B]
+
+
+def test_role_missing_actions_is_not_used_where_it_cannot_be_repaired():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=True, existing=_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]))
+    flow.run()
+    assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+
+
+def test_unreadable_role_offers_vm_contributor():
+    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=True)
+    flow.get_role_definition.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
+    flow.run()
+    assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+
+
+@pytest.mark.parametrize("can_create_roles", [True, False])
+def test_warns_when_datadog_holds_a_role_missing_actions_that_the_user_cannot_repair(can_create_roles):
+    flow = Flow(
+        {SUB_A: SubscriptionAccess(True, can_create_roles, CUSTOM_ROLE_NAME)},
+        existing=_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]),
+    )
+    flow.ensure_custom_role.side_effect = RoleWriteDeniedError("denied")
+    flow.run()
+
+    assert flow.final("role")[0] == Status.WARN
+    assert flow.message("role") == ROLE_MISSING_ACTIONS
+    assert flow.final("done")[0] == Status.FINISHED
 
 
 def test_page_lists_a_few_failures_and_the_terminal_lists_them_all(capsys):

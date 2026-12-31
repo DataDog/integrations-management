@@ -32,6 +32,7 @@ from .errors import (
     SharedRoleWriteDeniedError,
     azure_error_text,
 )
+from .permissions import Permission, allows
 
 ROLE_READY_TIMEOUT_SECONDS = 120
 ROLE_READY_POLL_SECONDS = 5
@@ -96,6 +97,21 @@ def _is_up_to_date(definition: dict, assignable_scopes: list[str]) -> bool:
         and actions == {a.lower() for a in CUSTOM_ROLE_ACTIONS}
         and existing_scopes == {s.lower() for s in assignable_scopes}
     )
+
+
+def has_needed_actions(definition: dict) -> bool:
+    """Whether the role lets Datadog do everything it needs, even if it differs from our definition otherwise."""
+    permissions = [
+        Permission(p.get("actions") or [], p.get("notActions") or [])
+        for p in (definition.get("properties") or {}).get("permissions") or []
+    ]
+    return all(allows(permissions, action) for action in CUSTOM_ROLE_ACTIONS)
+
+
+def covered_subscriptions(definition: dict, subscriptions: list[str]) -> list[str]:
+    """The subscriptions the role can already be assigned on, without changing it."""
+    scopes = {s.lower() for s in (definition.get("properties") or {}).get("assignableScopes") or []}
+    return [s for s in subscriptions if f"/subscriptions/{s}".lower() in scopes]
 
 
 def _denied_linked_subscriptions(error_text: str, assignable_scopes: list[str]) -> list[str]:
