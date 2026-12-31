@@ -8,7 +8,6 @@ import json
 import re
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 from az_shared.errors import AccessError
@@ -23,7 +22,6 @@ from .constants import (
     CUSTOM_ROLE_ID,
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_NAME,
-    MAX_AZ_WORKERS,
 )
 from .errors import (
     SIGN_IN_ERRORS,
@@ -32,6 +30,7 @@ from .errors import (
     SharedRoleWriteDeniedError,
     azure_error_text,
 )
+from .parallel import map_parallel
 from .permissions import Permission, allows
 
 ROLE_READY_TIMEOUT_SECONDS = 120
@@ -161,13 +160,12 @@ def wait_for_role_definition(
     """
     deadline = clock() + ROLE_READY_TIMEOUT_SECONDS
     pending = list(subscriptions)
-    with ThreadPoolExecutor(max_workers=min(len(pending), MAX_AZ_WORKERS)) as executor:
-        while True:
-            visible = list(executor.map(lambda s: clock() < deadline and _is_role_visible(s), pending))
-            pending = [s for s, is_visible in zip(pending, visible) if not is_visible]
-            if not pending or clock() >= deadline:
-                return pending
-            sleep(ROLE_READY_POLL_SECONDS)
+    while True:
+        visible = map_parallel(lambda s: clock() < deadline and _is_role_visible(s), pending)
+        pending = [s for s, is_visible in zip(pending, visible) if not is_visible]
+        if not pending or clock() >= deadline:
+            return pending
+        sleep(ROLE_READY_POLL_SECONDS)
 
 
 def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> str:

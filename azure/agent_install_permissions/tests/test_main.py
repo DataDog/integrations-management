@@ -8,6 +8,7 @@ import logging
 import os
 import signal
 import socket
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -572,6 +573,7 @@ def test_closing_the_shell_reports_the_running_step_as_cancelled(signum):
             patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
             patch(f"{MODULE}._check_datadog_keys"),
             patch(f"{MODULE}.run", side_effect=lambda *_: flow.run()),
+            patch(f"{MODULE}.os._exit", side_effect=sys.exit),
             patch.dict(os.environ),
             pytest.raises(SystemExit) as exit_,
         ):
@@ -724,6 +726,7 @@ def test_interrupt_while_checking_datadog_keys_exits_cleanly(capsys):
         with (
             patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
             patch(f"{MODULE}._check_datadog_keys", side_effect=KeyboardInterrupt),
+            patch(f"{MODULE}.os._exit", side_effect=sys.exit),
             patch(f"{MODULE}.run") as run_,
             patch.dict(os.environ),
             pytest.raises(SystemExit) as exit_,
@@ -757,3 +760,20 @@ def test_print_summary_counts_granted_and_failed_subscriptions(failed, capsys):
     out = capsys.readouterr().out
     assert "Datadog can now install the Agent on VMs in 2 subscription(s)." in out
     assert ("2 subscription(s) weren't granted. Fix the problems listed" in out) == bool(failed)
+
+
+def test_cancelling_exits_even_when_the_terminal_is_gone():
+    previous = socket.getdefaulttimeout()
+    try:
+        with (
+            patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
+            patch(f"{MODULE}._check_datadog_keys", side_effect=KeyboardInterrupt),
+            patch(f"{MODULE}.os._exit", side_effect=sys.exit) as exit_,
+            patch(f"{MODULE}.print", side_effect=OSError("terminal closed"), create=True),
+            patch.dict(os.environ),
+            pytest.raises(SystemExit),
+        ):
+            main()
+    finally:
+        socket.setdefaulttimeout(previous)
+    exit_.assert_called_once_with(130)

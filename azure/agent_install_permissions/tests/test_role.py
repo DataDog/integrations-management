@@ -231,7 +231,7 @@ def test_wait_for_role_definition_returns_what_is_still_missing_after_the_timeou
 def test_wait_for_role_definition_starts_no_read_after_the_timeout(get_role_definition):
     now = [0]
     get_role_definition.side_effect = lambda _sub: now.__setitem__(0, 1000)
-    with patch(f"{MODULE}.MAX_AZ_WORKERS", 1):
+    with patch("azure_agent_install_permissions.parallel.MAX_AZ_WORKERS", 1):
         assert wait_for_role_definition([SUB_A, SUB_B], sleep=MagicMock(), clock=lambda: now[0]) == [SUB_A, SUB_B]
     get_role_definition.assert_called_once_with(SUB_A)
 

@@ -5,15 +5,15 @@
 """Assigning the chosen role to the app registration's service principal on each subscription."""
 
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Callable, Optional
 
 from az_shared.execute_cmd import execute
 from common.shell import Cmd
 
-from .constants import ASSIGN_ROLES_ACTION, MAX_AZ_WORKERS, role_definition_id
+from .constants import ASSIGN_ROLES_ACTION, role_definition_id
 from .errors import describe_error
+from .parallel import map_parallel
 
 ASSIGNMENT_EXISTS_ERROR = "RoleAssignmentExists"
 # A new role definition or service principal can take a while to reach every Azure region.
@@ -81,9 +81,6 @@ def assign_roles(
     sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, AssignmentResult]:
     """Assign each subscription's role in parallel. Failures are returned per subscription, never raised."""
-    if not targets:
-        return {}
     subscriptions = list(targets)
-    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_AZ_WORKERS)) as executor:
-        results = list(executor.map(lambda s: assign_role(s, principal_id, targets[s], sleep), subscriptions))
+    results = map_parallel(lambda s: assign_role(s, principal_id, targets[s], sleep), subscriptions)
     return dict(zip(subscriptions, results))

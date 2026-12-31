@@ -372,8 +372,14 @@ def main() -> None:
         print(f"\n❌ {e.user_action_message}", file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:
-        print("\nCancelled.", file=sys.stderr)
-        sys.exit(130)
+        try:
+            print("\nCancelled.", file=sys.stderr)
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            # A normal exit waits for worker threads, which can keep retrying to grant access for minutes. This also has
+            # to run when the terminal is gone and printing fails.
+            os._exit(130)
     except Exception as e:
         print(f"\n❌ Failed: {describe_error(e)}", file=sys.stderr)
         sys.exit(1)

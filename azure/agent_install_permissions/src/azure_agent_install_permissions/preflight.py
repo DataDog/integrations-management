@@ -5,7 +5,6 @@
 """Sign-in, service principal lookup and per-subscription permission checks."""
 
 import json
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Optional
 from urllib.error import HTTPError
@@ -26,7 +25,6 @@ from .constants import (
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_ID,
     FALLBACK_ROLE_NAME,
-    MAX_AZ_WORKERS,
 )
 from .errors import (
     SIGN_IN_ERRORS,
@@ -38,6 +36,7 @@ from .errors import (
     WrongTenantError,
     describe_error,
 )
+from .parallel import map_parallel
 from .permissions import allows, get_permissions
 
 INVALID_SUBSCRIPTION_REASON = "not a valid subscription ID"
@@ -180,6 +179,5 @@ def check_subscription(subscription_id: str, principal_id: str) -> SubscriptionA
 
 def check_subscriptions(subscriptions: list[str], principal_id: str) -> dict[str, SubscriptionAccess]:
     """Check every subscription in parallel. Keeps the input order."""
-    with ThreadPoolExecutor(max_workers=min(len(subscriptions), MAX_AZ_WORKERS) or 1) as executor:
-        results = list(executor.map(lambda s: check_subscription(s, principal_id), subscriptions))
+    results = map_parallel(lambda s: check_subscription(s, principal_id), subscriptions)
     return dict(zip(subscriptions, results))
