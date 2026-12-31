@@ -713,3 +713,21 @@ def test_unexpected_error_is_printed_without_the_command(monkeypatch, capsys):
     finally:
         socket.setdefaulttimeout(previous)
     assert capsys.readouterr().err.strip() == "❌ Failed: Weird: odd"
+
+
+def test_interrupt_while_checking_datadog_keys_exits_cleanly(capsys):
+    previous = socket.getdefaulttimeout()
+    try:
+        with (
+            patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
+            patch(f"{MODULE}._check_datadog_keys", side_effect=KeyboardInterrupt),
+            patch(f"{MODULE}.run") as run_,
+            patch.dict(os.environ),
+            pytest.raises(SystemExit) as exit_,
+        ):
+            main()
+    finally:
+        socket.setdefaulttimeout(previous)
+    assert exit_.value.code == 130
+    assert capsys.readouterr().err.strip() == "Cancelled."
+    run_.assert_not_called()

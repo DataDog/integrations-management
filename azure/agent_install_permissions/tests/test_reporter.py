@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 import pytest
 from az_shared.script_status import Status
 
-from azure_agent_install_permissions.reporter import WORKFLOW_TYPE, PageStatusReporter, Reporter, Step
+from azure_agent_install_permissions.reporter import CANCELLED_MESSAGE, WORKFLOW_TYPE, PageStatusReporter, Reporter, Step
 
 
 def test_status_api_errors_warn_once_and_keep_reporting(capsys):
@@ -84,3 +84,11 @@ def test_sends_statuses_the_datadog_page_reads(status, sent):
 
 def test_reporter_uses_the_page_statuses_by_default():
     assert isinstance(Reporter("wf").status, PageStatusReporter)
+
+
+def test_interrupt_during_the_in_progress_report_is_still_reported_as_cancelled():
+    status = MagicMock()
+    status.report.side_effect = [KeyboardInterrupt, None]
+    with pytest.raises(KeyboardInterrupt), Reporter("wf", status_reporter=status).step(Step.LOGIN):
+        pass
+    assert status.report.call_args.args[:3] == ("login", Status.CANCELLED, CANCELLED_MESSAGE)

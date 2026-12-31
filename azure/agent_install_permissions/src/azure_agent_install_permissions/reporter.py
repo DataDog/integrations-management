@@ -18,6 +18,9 @@ from az_shared.script_status import Status, StatusReporter
 
 from .errors import TRY_AGAIN_HINT, describe_error, page_message
 
+CANCELLED_MESSAGE = (
+    "Cancelled. Some subscriptions may already have access. Generate a new command in Datadog and run it to finish."
+)
 WORKFLOW_TYPE = "azure-agent-install-permissions"
 
 
@@ -97,15 +100,15 @@ class Reporter:
     def step(self, step: Step) -> Generator[StepOutcome, None, None]:
         self._step_number += 1
         print(f"\n[{self._step_number}/{len(STEP_TITLES)}] {STEP_TITLES[step]}...")
-        self._report(step, Status.IN_PROGRESS, f"{STEP_TITLES[step]}...")
         outcome = StepOutcome()
         try:
+            self._report(step, Status.IN_PROGRESS, f"{STEP_TITLES[step]}...")
             yield outcome
         except UserActionRequiredError as e:
             self._report(step, Status.USER_ACTIONABLE_ERROR, page_message(e), outcome.metadata)
             raise
         except KeyboardInterrupt:
-            self._report(step, Status.CANCELLED, f"Cancelled before finishing. {TRY_AGAIN_HINT}", outcome.metadata)
+            self._report(step, Status.CANCELLED, CANCELLED_MESSAGE, outcome.metadata)
             raise
         except Exception as e:
             self._report(

@@ -365,9 +365,8 @@ def main() -> None:
         print(f"❌ {e.user_action_message}", file=sys.stderr)
         sys.exit(1)
 
-    _check_datadog_keys(config)
-
     try:
+        _check_datadog_keys(config)
         results = run(config, Reporter(config.workflow_id))
     except UserActionRequiredError as e:
         print(f"\n❌ {e.user_action_message}", file=sys.stderr)
