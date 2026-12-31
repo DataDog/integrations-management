@@ -69,11 +69,26 @@ def test_resolve_tenant_id_resolves_a_domain(request):
     )
 
 
-@patch(f"{MODULE}.request", side_effect=HTTPError("url", 400, "Bad Request", None, None))
-def test_resolve_tenant_id_unknown_domain(_request):
-    with pytest.raises(TenantNotFoundError) as e:
+@pytest.mark.parametrize("code", [400, 404])
+def test_resolve_tenant_id_unknown_domain(code):
+    with (
+        patch(f"{MODULE}.request", side_effect=HTTPError("url", code, "error", None, None)),
+        pytest.raises(TenantNotFoundError) as e,
+    ):
         resolve_tenant_id("nope.example.com")
-    assert "nope.example.com" in e.value.user_action_message
+    assert e.value.user_action_message == (
+        "Azure doesn't recognize the tenant nope.example.com configured for this app registration in Datadog. "
+        "Correct it in the Datadog Azure integration. Then generate a new command in Datadog and run it."
+    )
+
+
+@pytest.mark.parametrize("code", [403, 429, 503])
+def test_resolve_tenant_id_other_http_errors_do_not_blame_the_tenant(code):
+    with (
+        patch(f"{MODULE}.request", side_effect=HTTPError("url", code, "error", None, None)),
+        pytest.raises(HTTPError),
+    ):
+        resolve_tenant_id("contoso.com")
 
 
 @patch(f"{MODULE}.request", return_value=(json.dumps({"issuer": "https://elsewhere/"}), 200))
@@ -115,7 +130,10 @@ def test_find_service_principal_missing_from_the_tenant(execute_json):
     execute_json.side_effect = RuntimeError("Service principal 'client' doesn't exist")
     with pytest.raises(ServicePrincipalNotFoundError) as e:
         find_service_principal("client", TENANT)
-    assert "az login --tenant" in e.value.user_action_message
+    assert e.value.user_action_message == (
+        f"The app registration client wasn't found in Azure tenant {TENANT}. Check its client ID and tenant in the "
+        "Datadog Azure integration. Then generate a new command in Datadog and run it."
+    )
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,15 @@ import subprocess
 import pytest
 from az_shared.errors import AccessError, RateLimitExceededError
 
-from azure_agent_install_permissions.errors import FallbackDeclinedError, describe_error, format_failures
+from azure_agent_install_permissions.errors import (
+    ADMIN_HINT,
+    ROLE_MISSING_ACTIONS,
+    SHARED_ROLE_HINT,
+    FallbackDeclinedError,
+    ServicePrincipalAccessDeniedError,
+    describe_error,
+    format_failures,
+)
 
 
 def _from_cli(stderr: str, error_type: type = RuntimeError) -> Exception:
@@ -84,3 +92,18 @@ def test_format_failures_lists_the_first_five(count, suffix):
 def test_declined_fallback_lists_the_first_five_subscriptions(reason):
     message = FallbackDeclinedError([f"s{i}" for i in range(7)], role_reason=reason).user_action_message
     assert "s0, s1, s2, s3, s4 and 2 more" in message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        ADMIN_HINT,
+        SHARED_ROLE_HINT,
+        ROLE_MISSING_ACTIONS,
+        ServicePrincipalAccessDeniedError("client").user_action_message,
+    ],
+    ids=["admin", "shared-role", "missing-actions", "app-registration-denied"],
+)
+def test_handing_over_to_someone_else_asks_for_a_new_command(message):
+    assert "Generate a new command in Datadog and ask " in message
+    assert "this command" not in message

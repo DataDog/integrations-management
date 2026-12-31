@@ -299,6 +299,13 @@ def test_has_needed_actions(permissions, expected):
     assert has_needed_actions(_definition([], permissions=permissions)) is expected
 
 
+def test_role_description_says_it_runs_commands():
+    assert "Microsoft.Compute/virtualMachines/runCommand/action" in CUSTOM_ROLE_ACTIONS
+    assert CUSTOM_ROLE_DESCRIPTION == (
+        "Lets Datadog install, update and remove the Datadog Agent VM extension, and run commands, on virtual machines."
+    )
+
+
 def test_covered_subscriptions_ignores_case():
     assert covered_subscriptions(_definition([f"/subscriptions/{SUB_A.upper()}"]), [SUB_A, SUB_B]) == [SUB_A]
 

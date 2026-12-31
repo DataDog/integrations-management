@@ -120,7 +120,7 @@ def _check_access(
     if not usable:
         needs_admin = any(not a.error for a in access.values())
         raise NoUsableSubscriptionError({sub: a.error or NO_ASSIGN_REASON for sub, a in access.items()}, needs_admin)
-    outcome.message = f"You can grant access on {usable} of {len(access)} subscriptions"
+    outcome.message = f"Datadog has or can be given access on {usable} of {len(access)} subscriptions"
     return access
 
 
@@ -250,7 +250,7 @@ def _prepare_role(
     elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):
         outcome.message = f"Datadog already has {FALLBACK_ROLE_NAME} on every subscription"
     else:
-        outcome.message = "No role changes needed: Datadog already has access everywhere you can grant it"
+        outcome.message = "Datadog already has access everywhere you can grant it"
     if not needs_grant and not plan.failures:
         reporter.success("Datadog already has access on every subscription it can be given access on")
     return plan
@@ -285,7 +285,7 @@ def _grant(
     failures = {sub: r.error or "" for sub, r in results.items() if r.result == FAILED}
     if len(failures) == len(results):
         raise NoSubscriptionGrantedError(failures)
-    outcome.message = f"Granted on {len(results) - len(failures)} of {len(results)} subscriptions."
+    outcome.message = f"Datadog has access on {len(results) - len(failures)} of {len(results)} subscriptions."
     if failures:
         outcome.status = Status.WARN
         outcome.message += f" Couldn't grant on: {format_failures(failures)}."

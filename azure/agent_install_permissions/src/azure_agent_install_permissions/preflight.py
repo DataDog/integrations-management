@@ -72,6 +72,8 @@ def resolve_tenant_id(tenant: str) -> str:
     try:
         body, _ = request("GET", f"{LOGIN_URL}/{tenant}/v2.0/.well-known/openid-configuration")
     except HTTPError as e:
+        if e.code not in (400, 404):
+            raise
         raise TenantNotFoundError(tenant, f"HTTP {e.code}") from e
     issuer = json.loads(body).get("issuer", "")
     tenant_id = issuer.removeprefix(f"{LOGIN_URL}/").split("/", 1)[0].lower()

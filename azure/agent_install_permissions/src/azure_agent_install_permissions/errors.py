@@ -15,15 +15,19 @@ from az_shared.errors import (
 
 from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
-ADMIN_HINT = "Ask an Owner or User Access Administrator on these subscriptions to run this command."
+ADMIN_HINT = (
+    "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
+)
 SHARED_ROLE_HINT = (
-    "Ask someone who can create custom roles on all of those subscriptions to run this command. "
+    "Generate a new command in Datadog and ask someone who can create custom roles on all of those subscriptions "
+    "to run it. "
     "If one of them no longer exists, remove it from the role's assignable scopes."
 )
 RETRY_HINT = "Fix the problems listed, then generate a new command in Datadog and run it."
 ROLE_MISSING_ACTIONS = (
     f"The {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs, and you can't update it. "
-    "Ask someone who can create custom roles on every subscription it covers to run this command."
+    "Generate a new command in Datadog and ask someone who can create custom roles on every subscription it covers "
+    "to run it."
 )
 ROLE_MISSING_ACTIONS_REASON = f"the {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs"
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
@@ -59,8 +63,8 @@ class ServicePrincipalNotFoundError(UserActionRequiredError):
     def __init__(self, client_id: str, tenant_id: str):
         super().__init__(
             f"Service principal for client ID {client_id} not found in tenant {tenant_id}",
-            f"The app registration {client_id} wasn't found in the Azure tenant you're signed in to ({tenant_id}). "
-            "Sign in to the tenant that holds it with `az login --tenant <tenant ID>`. "
+            f"The app registration {client_id} wasn't found in Azure tenant {tenant_id}. "
+            "Check its client ID and tenant in the Datadog Azure integration. "
             "Then generate a new command in Datadog and run it.",
         )
 
@@ -70,7 +74,8 @@ class ServicePrincipalAccessDeniedError(UserActionRequiredError):
         super().__init__(
             f"Not allowed to read the service principal for client ID {client_id}",
             f"You don't have permission to read the app registration {client_id} in Microsoft Entra ID. "
-            "Ask someone who can read app registrations and assign roles on these subscriptions to run this command.",
+            "Generate a new command in Datadog and ask someone who can read app registrations and assign roles on these "
+            "subscriptions to run it.",
         )
 
 
@@ -96,8 +101,7 @@ class TenantNotFoundError(UserActionRequiredError):
         super().__init__(
             f"Couldn't resolve tenant {tenant}: {detail}",
             f"Azure doesn't recognize the tenant {tenant} configured for this app registration in Datadog. "
-            "Check the tenant in the Datadog Azure integration, or run `az login --tenant <tenant ID>` "
-            "on the right tenant. Then generate a new command in Datadog and run it.",
+            "Correct it in the Datadog Azure integration. Then generate a new command in Datadog and run it.",
         )
 
 

@@ -1,6 +1,6 @@
 # Azure Agent Install Permissions
 
-Grants a Datadog app registration the Azure permissions Datadog needs to install, update and remove the Datadog Agent VM extension on virtual machines. Run it in Azure Cloud Shell as a user who can assign roles; the Datadog page generates the command.
+Grants a Datadog app registration the Azure permissions Datadog needs to install, update and remove the Datadog Agent VM extension, and run commands, on virtual machines. Run it in Azure Cloud Shell as a user who can assign roles; the Datadog page generates the command.
 
 ## What it does
 

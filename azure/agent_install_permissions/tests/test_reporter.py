@@ -9,7 +9,13 @@ from urllib.error import HTTPError
 import pytest
 from az_shared.script_status import Status
 
-from azure_agent_install_permissions.reporter import CANCELLED_MESSAGE, WORKFLOW_TYPE, PageStatusReporter, Reporter, Step
+from azure_agent_install_permissions.reporter import (
+    CANCELLED_MESSAGE,
+    WORKFLOW_TYPE,
+    PageStatusReporter,
+    Reporter,
+    Step,
+)
 
 
 def test_status_api_errors_warn_once_and_keep_reporting(capsys):

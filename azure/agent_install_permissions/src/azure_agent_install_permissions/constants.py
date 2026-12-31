@@ -10,7 +10,9 @@ MAX_AZ_WORKERS = 8
 CUSTOM_ROLE_NAME = "Datadog Agent Installation"
 # Fixed so every run finds and updates the same role definition. IDs only need to be unique within a tenant.
 CUSTOM_ROLE_ID = "2e46b5a0-fad7-4b1b-be79-82bfbd32410b"
-CUSTOM_ROLE_DESCRIPTION = "Lets Datadog install, update and remove the Datadog Agent VM extension on virtual machines."
+CUSTOM_ROLE_DESCRIPTION = (
+    "Lets Datadog install, update and remove the Datadog Agent VM extension, and run commands, on virtual machines."
+)
 CUSTOM_ROLE_ACTIONS = [
     "Microsoft.Compute/virtualMachines/extensions/write",
     "Microsoft.Compute/virtualMachines/extensions/delete",

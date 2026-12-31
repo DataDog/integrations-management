@@ -40,6 +40,7 @@ from azure_agent_install_permissions.main import (
     HTTP_TIMEOUT_SECONDS,
     KEYS_UNVERIFIED_WARNING,
     _check_datadog_keys,
+    _print_summary,
     main,
     run,
 )
@@ -132,9 +133,9 @@ def test_happy_path_grants_custom_role():
     assert flow.final("done")[0] == Status.FINISHED
     assert [s for s in dict.fromkeys(flow.reported_steps())] == ["login", "preflight", "role", "assign", "done"]
     assert flow.message("login") == "Signed in to Azure tenant tenant"
-    assert flow.message("preflight") == "You can grant access on 2 of 2 subscriptions"
+    assert flow.message("preflight") == "Datadog has or can be given access on 2 of 2 subscriptions"
     assert flow.message("role") == f"{CUSTOM_ROLE_NAME} role ready"
-    assert flow.message("assign") == "Granted on 2 of 2 subscriptions."
+    assert flow.message("assign") == "Datadog has access on 2 of 2 subscriptions."
     assert flow.message("done") == "Datadog can install the Agent on VMs in 2 subscription(s)"
 
 
@@ -171,7 +172,7 @@ def test_nothing_to_change_where_the_user_can_grant_access():
 
     flow.ensure_custom_role.assert_not_called()
     assert flow.final("role")[0] == Status.FINISHED
-    assert flow.message("role") == "No role changes needed: Datadog already has access everywhere you can grant it"
+    assert flow.message("role") == "Datadog already has access everywhere you can grant it"
 
 
 def test_preflight_fails_when_user_cannot_assign_anywhere():
@@ -185,7 +186,9 @@ def test_preflight_fails_when_user_cannot_assign_anywhere():
     message = flow.status.report.call_args_list[-1][0][2]
     assert f"{SUB_A} (you can't assign roles here)" in message
     assert f"{SUB_B} (unreadable)" in message
-    assert message.endswith("Ask an Owner or User Access Administrator on these subscriptions to run this command.")
+    assert message.endswith(
+        "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
+    )
     assert "role" not in flow.reported_steps()
     assert "done" not in flow.reported_steps()
 
@@ -228,7 +231,7 @@ def test_fallback_declined_still_grants_custom_role_elsewhere():
     assert flow.final("role")[0] == Status.WARN
     assert flow.message("role") == (
         f"You can't create custom roles and chose not to use {FALLBACK_ROLE_NAME} on 1 subscription(s). "
-        "Ask an Owner or User Access Administrator on these subscriptions to run this command."
+        "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
     )
     assert flow.final("assign")[0] == Status.WARN
     assert flow.final("done")[0] == Status.FINISHED
@@ -261,7 +264,7 @@ def test_partial_failure_reports_warn_with_per_subscription_results():
     assert metadata["subscriptions"][SUB_C]["result"] == FAILED
     assert "assign roles" in metadata["subscriptions"][SUB_C]["error"]
     assert flow.message("assign") == (
-        f"Granted on 1 of 3 subscriptions. Couldn't grant on: {SUB_B} ((RequestDisallowedByPolicy) denied); "
+        f"Datadog has access on 1 of 3 subscriptions. Couldn't grant on: {SUB_B} ((RequestDisallowedByPolicy) denied); "
         f"{SUB_C} (you can't assign roles here)."
     )
     assert flow.final("done")[0] == Status.FINISHED
@@ -368,8 +371,8 @@ def test_role_shared_with_unmanaged_subscriptions_says_who_can_run_it(answer, ex
     assert results[SUB_A].result == expected
     assert f"it also covers subscriptions you can't manage ({SUB_C})" in flow.message("role")
     assert "can't create custom roles" not in flow.message("role")
-    assert ("Ask someone who can create custom roles on all" in flow.message("role")) == (not answer)
-    assert "Ask someone who can create custom roles on all" in capsys.readouterr().out
+    assert ("ask someone who can create custom roles on all" in flow.message("role")) == (not answer)
+    assert "ask someone who can create custom roles on all" in capsys.readouterr().out
 
 
 def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted():
@@ -380,7 +383,7 @@ def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted(
     assert flow.message("role") == (
         f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: it also covers subscriptions you can't manage "
         f"(sub-0, sub-1, sub-2, sub-3, sub-4 and 2 more). Also, you chose not to use {FALLBACK_ROLE_NAME} instead. "
-        "Ask someone who can create custom roles on all of those subscriptions to run this command. "
+        "Generate a new command in Datadog and ask someone who can create custom roles on all of those subscriptions to run it. "
         "If one of them no longer exists, remove it from the role's assignable scopes."
     )
 
@@ -393,7 +396,7 @@ def test_role_write_denied_is_not_a_problem_when_only_the_description_drifted():
 
     flow.confirm.assert_not_called()
     assert flow.final("role")[0] == Status.FINISHED
-    assert flow.message("role") == "No role changes needed: Datadog already has access everywhere you can grant it"
+    assert flow.message("role") == "Datadog already has access everywhere you can grant it"
     assert results[SUB_B].result == ALREADY_ASSIGNED
     assert results[SUB_A].result == ALREADY_ASSIGNED
     assert flow.final("done")[0] == Status.FINISHED
@@ -731,3 +734,26 @@ def test_interrupt_while_checking_datadog_keys_exits_cleanly(capsys):
     assert exit_.value.code == 130
     assert capsys.readouterr().err.strip() == "Cancelled."
     run_.assert_not_called()
+
+
+def test_preflight_hint_when_no_subscription_could_be_checked():
+    flow = Flow({SUB_A: SubscriptionAccess(False, False, None, "unreadable")})
+    with pytest.raises(NoUsableSubscriptionError):
+        flow.run()
+    assert flow.message("preflight") == (
+        f"Couldn't grant access on any subscription: {SUB_A} (unreadable). "
+        "Fix the problems listed, then generate a new command in Datadog and run it."
+    )
+
+
+@pytest.mark.parametrize("failed", [0, 2])
+def test_print_summary_counts_granted_and_failed_subscriptions(failed, capsys):
+    results = {
+        SUB_A: AssignmentResult(GRANTED, CUSTOM_ROLE_NAME),
+        SUB_B: AssignmentResult(ALREADY_ASSIGNED, FALLBACK_ROLE_NAME),
+        **{f"failed-{i}": AssignmentResult(FAILED, None, "denied") for i in range(failed)},
+    }
+    _print_summary(results)
+    out = capsys.readouterr().out
+    assert "Datadog can now install the Agent on VMs in 2 subscription(s)." in out
+    assert ("2 subscription(s) weren't granted. Fix the problems listed" in out) == bool(failed)
