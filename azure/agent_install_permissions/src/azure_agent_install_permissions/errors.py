@@ -23,9 +23,11 @@ SHARED_ROLE_HINT = (
     "to run it. "
     "If one of them no longer exists, remove it from the role's assignable scopes."
 )
+TENANT_ROLE_HINT = (
+    "Generate a new command in Datadog and ask someone who can manage custom roles across the tenant to run it."
+)
 RETRY_HINT = "Fix the problems listed, then generate a new command in Datadog and run it."
-ROLE_MISSING_ACTIONS = (
-    f"The {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs, and you can't update it. "
+ROLE_COVERAGE_HINT = (
     "Generate a new command in Datadog and ask someone who can create custom roles on every subscription it covers "
     "to run it."
 )
@@ -147,8 +149,11 @@ class FallbackDeclinedError(UserActionRequiredError):
 
 
 class RoleMissingActionsError(UserActionRequiredError):
-    def __init__(self):
-        super().__init__(ROLE_MISSING_ACTIONS_REASON, ROLE_MISSING_ACTIONS)
+    def __init__(self, hint: str):
+        super().__init__(
+            ROLE_MISSING_ACTIONS_REASON,
+            f"The {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs, and you can't update it. {hint}",
+        )
 
 
 class CustomRoleNameConflictError(UserActionRequiredError):

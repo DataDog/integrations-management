@@ -11,13 +11,13 @@ Grants a Datadog app registration the Azure permissions Datadog needs to install
    - `Microsoft.Compute/virtualMachines/read`, `.../extensions/read`, `.../instanceView/read`
    - `Microsoft.Compute/locations/publishers/artifacttypes/types/versions/read`, `Microsoft.Compute/locations/operations/read`
 
-   If the role already allows all of this and covers a subscription, it's used there even if you can't create or change roles. Where it doesn't and you can't create roles, the script offers the built-in **Virtual Machine Contributor** role instead, after a warning that it grants much more (including deleting VMs). It's used only if you answer `y`.
+   If the role already allows all of this and covers a subscription, it's used there even if you can't create or change roles. Where it doesn't and you can't create roles, or Azure doesn't let you read the role, the script offers the built-in **Virtual Machine Contributor** role instead, after a warning that it grants much more (including deleting VMs). It's used only if you answer `y`.
 
    A tenant has one **Datadog Agent Installation** role, shared by every subscription it was granted on. Azure lets you change it only if you can write custom roles on all of them. If you can't, the script names the other subscriptions, says who should run it instead, and then makes the same offer for the subscriptions the role doesn't cover yet. Subscriptions where Datadog already uses the role count as failed if it lacks an action above and can't be updated.
 4. **`assign`**: assigns the role to the app registration on each subscription that doesn't have it yet.
 5. **`done`**: tells Datadog the grant finished.
 
-Progress for each step is reported to Datadog under `WORKFLOW_ID` (workflow type `azure-agent-install-permissions`). Running it again is safe: it only adds what's missing.
+Progress for each step is reported to Datadog under `WORKFLOW_ID` (workflow type `azure-agent-install-permissions`). Running it again is safe: it resets the role to the permissions above and grants access only where it's missing.
 
 ## Usage
 

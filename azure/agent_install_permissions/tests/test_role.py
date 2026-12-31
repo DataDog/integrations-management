@@ -58,9 +58,8 @@ def _put_body(execute: MagicMock) -> dict:
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition", return_value=None)
-def test_creates_role(_find, execute, wait):
-    result = ensure_custom_role([SUB_A, SUB_B])
+def test_creates_role(execute, wait):
+    result = ensure_custom_role([SUB_A, SUB_B], None)
     assert result == "created"
     body = _put_body(execute)["properties"]
     assert body["roleName"] == CUSTOM_ROLE_NAME
@@ -77,10 +76,9 @@ def test_creates_role(_find, execute, wait):
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition")
-def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
-    find.return_value = _definition([f"/subscriptions/{SUB_OLD}", f"/subscriptions/{SUB_A.upper()}"])
-    result = ensure_custom_role([SUB_A, SUB_B])
+def test_updates_role_keeping_earlier_scopes(execute, _wait):
+    existing = _definition([f"/subscriptions/{SUB_OLD}", f"/subscriptions/{SUB_A.upper()}"])
+    result = ensure_custom_role([SUB_A, SUB_B], existing)
     assert result == "updated"
     assert _put_body(execute)["properties"]["assignableScopes"] == [
         f"/subscriptions/{SUB_OLD}",
@@ -91,28 +89,25 @@ def test_updates_role_keeping_earlier_scopes(find, execute, _wait):
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition")
-def test_updates_role_with_outdated_actions(find, execute, _wait):
-    find.return_value = _definition([f"/subscriptions/{SUB_A}"], actions=CUSTOM_ROLE_ACTIONS[:3])
-    assert ensure_custom_role([SUB_A]) == "updated"
+def test_updates_role_with_outdated_actions(execute, _wait):
+    existing = _definition([f"/subscriptions/{SUB_A}"], actions=CUSTOM_ROLE_ACTIONS[:3])
+    assert ensure_custom_role([SUB_A], existing) == "updated"
     assert _put_body(execute)["properties"]["permissions"][0]["actions"] == CUSTOM_ROLE_ACTIONS
 
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition")
-def test_unchanged_role_is_not_written(find, execute, wait):
-    find.return_value = _definition([f"/subscriptions/{SUB_A}", f"/subscriptions/{SUB_B}"])
-    assert ensure_custom_role([SUB_A]) == "unchanged"
+def test_unchanged_role_is_not_written(execute, wait):
+    existing = _definition([f"/subscriptions/{SUB_A}", f"/subscriptions/{SUB_B}"])
+    assert ensure_custom_role([SUB_A], existing) == "unchanged"
     execute.assert_not_called()
     wait.assert_not_called()
 
 
 @patch(f"{MODULE}.execute", side_effect=RuntimeError("stderr: (RoleDefinitionWithSameNameExists) taken"))
-@patch(f"{MODULE}.get_role_definition", return_value=None)
-def test_name_conflict(_find, _execute):
+def test_name_conflict(_execute):
     with pytest.raises(CustomRoleNameConflictError):
-        ensure_custom_role([SUB_A])
+        ensure_custom_role([SUB_A], None)
 
 
 @pytest.mark.parametrize(
@@ -132,28 +127,18 @@ def test_name_conflict(_find, _execute):
 )
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition")
-def test_updates_role_with_any_drift(find, execute, _wait, drift):
-    find.return_value = _definition([f"/subscriptions/{SUB_A}"], **drift)
-    assert ensure_custom_role([SUB_A]) == "updated"
+def test_updates_role_with_any_drift(execute, _wait, drift):
+    existing = _definition([f"/subscriptions/{SUB_A}"], **drift)
+    assert ensure_custom_role([SUB_A], existing) == "updated"
     assert _put_body(execute)["properties"] == _definition([f"/subscriptions/{SUB_A}"])["properties"] | {
         "type": "CustomRole"
     }
 
 
-@patch(f"{MODULE}.get_role_definition", return_value=None)
 @patch(f"{MODULE}.execute", side_effect=AccessError("(AuthorizationFailed) denied"))
-def test_write_denied(_execute, _find):
+def test_write_denied(_execute):
     with pytest.raises(RoleWriteDeniedError):
-        ensure_custom_role([SUB_A])
-
-
-@patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.execute_json", side_effect=AccessError("(AuthorizationFailed) denied"))
-def test_read_denied_writes_nothing(_execute_json, execute):
-    with pytest.raises(AccessError):
-        ensure_custom_role([SUB_A])
-    execute.assert_not_called()
+        ensure_custom_role([SUB_A], None)
 
 
 @pytest.mark.parametrize(
@@ -164,8 +149,7 @@ def test_read_denied_writes_nothing(_execute_json, execute):
         f"on the linked scope(s) '/subscriptions/{SUB_OLD}' or the linked scope(s) are invalid.",
     ],
 )
-@patch(f"{MODULE}.get_role_definition", return_value=_definition([f"/subscriptions/{SUB_OLD}"]))
-def test_write_denied_by_another_admins_subscription(_find, detail):
+def test_write_denied_by_another_admins_subscription(detail):
     stderr = (
         'ERROR: Forbidden({"error":{"code":"LinkedAuthorizationFailed","message":"The client has permission to perform '
         f"action 'Microsoft.Authorization/roleDefinitions/write' on scope '/subscriptions/{SUB_A}/providers/"
@@ -176,7 +160,7 @@ def test_write_denied_by_another_admins_subscription(_find, detail):
         patch("az_shared.execute_cmd.subprocess.run", side_effect=failure),
         pytest.raises(SharedRoleWriteDeniedError) as error,
     ):
-        ensure_custom_role([SUB_A])
+        ensure_custom_role([SUB_A], _definition([f"/subscriptions/{SUB_OLD}"]))
     assert error.value.reason == f"it also covers subscriptions you can't manage ({SUB_OLD})"
 
 
@@ -248,9 +232,8 @@ def test_wait_for_role_definition_reads_in_parallel(get_role_definition):
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[SUB_B])
 @patch(f"{MODULE}.execute")
-@patch(f"{MODULE}.get_role_definition", return_value=None)
-def test_role_slow_to_appear_only_warns(_find, _execute, _wait, capsys):
-    assert ensure_custom_role([SUB_A, SUB_B]) == "created"
+def test_role_slow_to_appear_only_warns(_execute, _wait, capsys):
+    assert ensure_custom_role([SUB_A, SUB_B], None) == "created"
     assert f"isn't visible yet on {SUB_B}. Trying to grant it anyway." in capsys.readouterr().out
 
 

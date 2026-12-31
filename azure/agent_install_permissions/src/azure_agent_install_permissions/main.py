@@ -31,10 +31,11 @@ from .constants import (
 from .errors import (
     ADMIN_HINT,
     RETRY_HINT,
-    ROLE_MISSING_ACTIONS,
+    ROLE_COVERAGE_HINT,
     ROLE_MISSING_ACTIONS_REASON,
     SHARED_ROLE_HINT,
     SIGN_IN_ERRORS,
+    TENANT_ROLE_HINT,
     CustomRoleNameConflictError,
     FallbackDeclinedError,
     NoSubscriptionGrantedError,
@@ -59,6 +60,9 @@ from .role import (
 
 DECLINED = f"chose not to use {FALLBACK_ROLE_NAME}"
 NO_TERMINAL = f"there was no terminal to ask whether to use {FALLBACK_ROLE_NAME}"
+ROLE_UNCHECKED = (
+    f"Couldn't check that the {CUSTOM_ROLE_NAME} role has every permission Datadog needs: you can't read it."
+)
 NO_ASSIGN_REASON = "you can't assign roles here"
 HTTP_TIMEOUT_SECONDS = 10
 KEYS_UNVERIFIED_WARNING = (
@@ -124,15 +128,26 @@ def _check_access(
     return access
 
 
-def _read_custom_role(reporter: Reporter) -> Optional[dict]:
-    """The custom role as it is before this run. None if it doesn't exist or can't be read."""
+def _read_custom_role(holds_custom: list[str]) -> tuple[Optional[dict], Optional[Exception]]:
+    """The custom role before this run, and the error if it couldn't be read across the tenant.
+
+    When that read is denied, the role is read where Datadog already holds it, to check its actions. Don't write a role
+    read that way: it may not list every scope, and writing it would drop the missing ones.
+    """
     try:
-        return get_role_definition()
+        return get_role_definition(), None
     except SIGN_IN_ERRORS:
         raise
     except Exception as e:
-        reporter.warning(f"Couldn't check the existing {CUSTOM_ROLE_NAME} role: {describe_error(e)}")
-        return None
+        read_error = e
+    if not isinstance(read_error, AccessError) or not holds_custom:
+        return None, read_error
+    try:
+        return get_role_definition(holds_custom[0]), read_error
+    except SIGN_IN_ERRORS:
+        raise
+    except Exception as e:
+        return None, read_error if isinstance(e, AccessError) else e
 
 
 def _prepare_role(
@@ -161,15 +176,22 @@ def _prepare_role(
     hint = ADMIN_HINT
     result: Optional[str] = None
 
-    existing = _read_custom_role(reporter) if needs_grant or holds_custom else None
+    existing, read_error = _read_custom_role(holds_custom) if needs_grant or holds_custom else (None, None)
+    # Without knowing the role, even subscriptions where the user can't create it may already be covered.
+    depends_on_setup = needs_grant if read_error else can_write
     # A role that already covers a subscription can be assigned there by someone who can't change the role.
     custom_subs = covered_subscriptions(existing, needs_grant) if existing and has_needed_actions(existing) else []
 
-    if role_subs:
+    if role_subs or read_error:
         try:
-            result = ensure_custom_role(role_subs)
+            if read_error:
+                raise read_error
+            result = ensure_custom_role(role_subs, existing)
         except (RoleWriteDeniedError, AccessError) as e:
-            if all(s in custom_subs for s in can_write):
+            if isinstance(e, AccessError) and holds_custom and not existing:
+                reporter.warning(ROLE_UNCHECKED)
+                warnings.append(ROLE_UNCHECKED)
+            if all(s in custom_subs for s in depends_on_setup):
                 reporter.info(f"Azure denied reading or updating the {CUSTOM_ROLE_NAME} role")
             elif isinstance(e, SharedRoleWriteDeniedError):
                 role_reason = e.reason
@@ -178,20 +200,29 @@ def _prepare_role(
                 reporter.warning(f"You can't update the {CUSTOM_ROLE_NAME} role: {e.reason}")
                 reporter.info(SHARED_ROLE_HINT)
             elif isinstance(e, AccessError):
-                role_reason = "you can't read it"
-                blocked = f"you can't read the {CUSTOM_ROLE_NAME} role"
+                role_reason = "you can't read it across the tenant"
+                blocked = f"you can't read the {CUSTOM_ROLE_NAME} role across the tenant"
+                hint = TENANT_ROLE_HINT
                 reporter.warning(f"Azure denied reading the {CUSTOM_ROLE_NAME} role")
             else:
                 reporter.warning(f"Azure denied creating or updating the {CUSTOM_ROLE_NAME} role")
         except SIGN_IN_ERRORS:
             raise
         except Exception as e:
-            reason = _role_failure_reason(e)
-            role_error = e if isinstance(e, CustomRoleNameConflictError) else RoleSetupError(reason)
+            if isinstance(e, CustomRoleNameConflictError):
+                reason = f"another custom role is already named {CUSTOM_ROLE_NAME}"
+                role_error = e
+            else:
+                reason = describe_error(e)
+                role_error = RoleSetupError(reason)
             reporter.error(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}")
             warnings.append(f"Couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}.")
             plan.failures.update(
-                {s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}" for s in can_write if s not in custom_subs}
+                {
+                    s: f"couldn't set up the {CUSTOM_ROLE_NAME} role: {reason}"
+                    for s in depends_on_setup
+                    if s not in custom_subs
+                }
             )
         else:
             reporter.success(f"{CUSTOM_ROLE_NAME} role {result}")
@@ -207,11 +238,16 @@ def _prepare_role(
             "subscriptions": role_subs + [s for s in custom_subs if s not in role_subs] if result else custom_subs,
         }
     plan.targets.update({s: AssignmentTarget(CUSTOM_ROLE_NAME, CUSTOM_ROLE_ID) for s in custom_subs})
-    if holds_custom and existing and not has_needed_actions(existing) and not result:
+    missing_actions = holds_custom and existing and not has_needed_actions(existing) and not result
+    if missing_actions:
         plan.failures.update({s: ROLE_MISSING_ACTIONS_REASON for s in holds_custom})
-        if not role_error:
-            reporter.warning(ROLE_MISSING_ACTIONS)
-            warnings.append(ROLE_MISSING_ACTIONS)
+    has_access = any(a.existing_role and s not in plan.failures for s, a in access.items())
+    if missing_actions and not role_error:
+        error = RoleMissingActionsError(TENANT_ROLE_HINT if read_error else ROLE_COVERAGE_HINT)
+        if not (plan.targets or fallback_subs or has_access):
+            raise error
+        reporter.warning(error.user_action_message)
+        warnings.append(error.user_action_message)
 
     if fallback_subs:
         answer = confirm(fallback_subs)
@@ -235,12 +271,10 @@ def _prepare_role(
             separator = ", and" if role_reason else " here and"
             plan.failures.update({s: f"{blocked}{separator} {declined}" for s in fallback_subs})
 
-    if not plan.targets and not any(a.existing_role and s not in plan.failures for s, a in access.items()):
-        if role_error:
-            raise role_error
-        if not fallback_subs:
-            raise RoleMissingActionsError()
-        raise FallbackDeclinedError(fallback_subs, no_terminal=answer is None, role_reason=role_reason, hint=hint)
+    if not plan.targets and not has_access:
+        raise role_error or FallbackDeclinedError(
+            fallback_subs, no_terminal=answer is None, role_reason=role_reason, hint=hint
+        )
 
     if warnings:
         outcome.status = Status.WARN
@@ -290,14 +324,6 @@ def _grant(
         outcome.status = Status.WARN
         outcome.message += f" Couldn't grant on: {format_failures(failures)}."
     return results
-
-
-def _role_failure_reason(e: Exception) -> str:
-    if isinstance(e, RoleWriteDeniedError):
-        return "Azure denied writing it"
-    if isinstance(e, CustomRoleNameConflictError):
-        return f"another custom role is already named {CUSTOM_ROLE_NAME}"
-    return describe_error(e)
 
 
 def _print_access(reporter: Reporter, access: dict[str, SubscriptionAccess]) -> None:

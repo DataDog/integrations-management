@@ -30,7 +30,8 @@ from azure_agent_install_permissions.errors import (
     NoSubscriptionGrantedError,
     NoSubscriptionsError,
     NoUsableSubscriptionError,
-    ROLE_MISSING_ACTIONS,
+    ROLE_COVERAGE_HINT,
+    TENANT_ROLE_HINT,
     RoleMissingActionsError,
     RoleSetupError,
     RoleWriteDeniedError,
@@ -40,6 +41,7 @@ from azure_agent_install_permissions.errors import (
 from azure_agent_install_permissions.main import (
     HTTP_TIMEOUT_SECONDS,
     KEYS_UNVERIFIED_WARNING,
+    ROLE_UNCHECKED,
     _check_datadog_keys,
     _print_summary,
     main,
@@ -120,7 +122,7 @@ def test_happy_path_grants_custom_role():
     results = flow.run()
 
     assert {s: r.result for s, r in results.items()} == {SUB_A: GRANTED, SUB_B: GRANTED}
-    flow.ensure_custom_role.assert_called_once_with([SUB_A, SUB_B])
+    flow.ensure_custom_role.assert_called_once_with([SUB_A, SUB_B], None)
     flow.confirm.assert_not_called()
     status, metadata = flow.final("role")
     assert status == Status.FINISHED
@@ -151,7 +153,7 @@ def test_already_assigned_subscription_is_skipped():
     results = flow.run()
 
     assert flow.targets() == {SUB_B: CUSTOM_ROLE_NAME}
-    flow.ensure_custom_role.assert_called_once_with([SUB_B, SUB_A])
+    flow.ensure_custom_role.assert_called_once_with([SUB_B, SUB_A], None)
     assert results[SUB_A] == AssignmentResult(ALREADY_ASSIGNED, CUSTOM_ROLE_NAME)
 
 
@@ -303,22 +305,23 @@ def test_role_read_denied_offers_vm_contributor(answer):
     denied = AccessError("Insufficient permissions when executing 'az rest -u x'")
     flow = Flow({SUB_A: CAN_CREATE}, confirm=answer)
     flow.get_role_definition.side_effect = denied
-    flow.ensure_custom_role.side_effect = denied
     if answer:
         flow.run()
         assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
         assert flow.message("role") == (
-            f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s): you can't read the {CUSTOM_ROLE_NAME} role. "
+            f"Using {FALLBACK_ROLE_NAME} on 1 subscription(s): you can't read the {CUSTOM_ROLE_NAME} role across "
+            "the tenant. "
             "It grants more than Datadog needs."
         )
     else:
         with pytest.raises(FallbackDeclinedError):
             flow.run()
-        assert flow.message("role").startswith(
-            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: you can't read it. "
-            f"Also, you chose not to use {FALLBACK_ROLE_NAME} instead. "
+        assert flow.message("role") == (
+            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: you can't read it across the tenant. "
+            f"Also, you chose not to use {FALLBACK_ROLE_NAME} instead. {TENANT_ROLE_HINT}"
         )
     flow.confirm.assert_called_once_with([SUB_A])
+    flow.ensure_custom_role.assert_not_called()
     assert "az rest" not in flow.message("role")
 
 
@@ -334,7 +337,7 @@ def test_drift_is_repaired_when_every_subscription_already_has_the_role():
     flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)}, role_result="updated")
     results = flow.run()
 
-    flow.ensure_custom_role.assert_called_once_with([SUB_A])
+    flow.ensure_custom_role.assert_called_once_with([SUB_A], None)
     assert flow.final("role")[1]["custom_role"]["result"] == "updated"
     assert results[SUB_A].result == ALREADY_ASSIGNED
     flow.assign_roles.assert_called_once_with({}, "sp")
@@ -566,7 +569,7 @@ def test_an_expired_sign_in_is_reported_without_raw_cli_output():
 @pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP])
 def test_closing_the_shell_reports_the_running_step_as_cancelled(signum):
     flow = Flow({SUB_A: CAN_CREATE})
-    flow.ensure_custom_role.side_effect = lambda _subs: signal.raise_signal(signum)
+    flow.ensure_custom_role.side_effect = lambda *_: signal.raise_signal(signum)
     previous = signal.getsignal(signum)
     try:
         with (
@@ -637,14 +640,69 @@ def test_role_missing_actions_is_not_used_where_it_cannot_be_repaired():
     assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
 
 
-def test_unreadable_role_offers_vm_contributor():
-    flow = Flow({SUB_A: CAN_ONLY_ASSIGN}, confirm=True)
+@pytest.mark.parametrize("access", [CAN_CREATE, CAN_ONLY_ASSIGN], ids=["can-create", "can-only-assign"])
+def test_temporary_error_reading_the_role_grants_nothing(access):
+    flow = Flow({SUB_A: access}, confirm=True)
+    flow.get_role_definition.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
+    with pytest.raises(RoleSetupError):
+        flow.run()
+
+    flow.confirm.assert_not_called()
+    flow.ensure_custom_role.assert_not_called()
+    flow.assign_roles.assert_not_called()
+    assert flow.message("role") == (
+        f"Couldn't set up the {CUSTOM_ROLE_NAME} role: InternalServerError: boom. "
+        "Generate a new command in Datadog and run it to try again."
+    )
+
+
+def test_temporary_error_reading_the_role_where_datadog_holds_it_warns():
+    flow = Flow({SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME)})
     flow.get_role_definition.side_effect = RuntimeError("stderr: ERROR: (InternalServerError) boom")
     flow.run()
-    assert flow.targets() == {SUB_A: FALLBACK_ROLE_NAME}
+    assert flow.final("role")[0] == Status.WARN
+    assert "InternalServerError: boom" in flow.message("role")
+
+
+def _denied_across_the_tenant(at_subscription):
+    def read(subscription=None):
+        if subscription and not isinstance(at_subscription, Exception):
+            return at_subscription
+        raise at_subscription if subscription else AccessError("denied")
+
+    return read
+
+
+def test_denied_tenant_read_checks_the_role_where_datadog_holds_it():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME)})
+    flow.get_role_definition.side_effect = _denied_across_the_tenant(_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]))
+    with pytest.raises(RoleMissingActionsError):
+        flow.run()
+    flow.ensure_custom_role.assert_not_called()
+    assert flow.message("role").endswith(TENANT_ROLE_HINT)
+
+
+def test_denied_tenant_read_still_uses_a_complete_role_where_it_is_known_to_cover():
+    flow = Flow({SUB_A: SubscriptionAccess(True, True, CUSTOM_ROLE_NAME), SUB_B: CAN_CREATE, SUB_C: CAN_CREATE})
+    flow.confirm.return_value = True
+    flow.get_role_definition.side_effect = _denied_across_the_tenant(_role([SUB_A, SUB_B]))
+    flow.run()
+    flow.ensure_custom_role.assert_not_called()
+    flow.confirm.assert_called_once_with([SUB_C])
+    assert flow.targets() == {SUB_B: CUSTOM_ROLE_NAME, SUB_C: FALLBACK_ROLE_NAME}
+
+
+@pytest.mark.parametrize("error", [AccessError("denied"), RuntimeError("stderr: ERROR: (InternalServerError) boom")])
+def test_warns_when_the_role_datadog_holds_cannot_be_checked(error):
+    flow = Flow({SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME)})
+    flow.get_role_definition.side_effect = _denied_across_the_tenant(error)
+    flow.run()
+    assert flow.final("role")[0] == Status.WARN
+    assert (flow.message("role") == ROLE_UNCHECKED) == isinstance(error, AccessError)
 
 
 MISSING_ACTIONS_REASON = f"the {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs"
+ROLE_MISSING_ACTIONS = RoleMissingActionsError(ROLE_COVERAGE_HINT).user_action_message
 
 
 @pytest.mark.parametrize(
@@ -688,7 +746,10 @@ def test_someone_who_cannot_create_roles_is_told_when_the_role_is_missing_action
     with pytest.raises(RoleMissingActionsError):
         flow.run()
     assert flow.message("role") == ROLE_MISSING_ACTIONS
-    assert "already has access on every subscription" not in capsys.readouterr().out
+    printed = capsys.readouterr()
+    assert "already has access on every subscription" not in printed.out
+    # main() prints the error, so printing it here too would repeat it.
+    assert ROLE_MISSING_ACTIONS not in printed.out + printed.err
 
 
 def test_page_lists_a_few_failures_and_the_terminal_lists_them_all(capsys):

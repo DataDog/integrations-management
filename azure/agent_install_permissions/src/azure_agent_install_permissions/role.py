@@ -168,21 +168,21 @@ def wait_for_role_definition(
         sleep(ROLE_READY_POLL_SECONDS)
 
 
-def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> str:
+def ensure_custom_role(
+    subscriptions: list[str], existing: Optional[dict], sleep: Callable[[float], None] = time.sleep
+) -> str:
     """Create the custom role, or update it so it has exactly our actions and can be assigned on these subscriptions.
 
-    Existing assignable scopes are kept, so a run never takes the role away from subscriptions an earlier run covered.
+    `existing` is the role read across the tenant, or None if it doesn't exist. Its assignable scopes are kept, so a run never takes the role away from subscriptions an earlier run covered.
     Returns "created", "updated" or "unchanged".
 
     Raises:
-        AccessError: If Azure denies reading the role across the tenant.
         SharedRoleWriteDeniedError: If the role also covers subscriptions the user can't write it on.
         RoleWriteDeniedError: If Azure denies writing the role for another reason, even though the permission check
             allowed it.
         CustomRoleNameConflictError: If another custom role already has our role's name.
     """
     wanted = [f"/subscriptions/{s}" for s in subscriptions]
-    existing = get_role_definition()
     if existing:
         scopes = list((existing.get("properties") or {}).get("assignableScopes") or [])
         known = {s.lower() for s in scopes}

@@ -9,8 +9,9 @@ from az_shared.errors import AccessError, RateLimitExceededError
 
 from azure_agent_install_permissions.errors import (
     ADMIN_HINT,
-    ROLE_MISSING_ACTIONS,
+    ROLE_COVERAGE_HINT,
     SHARED_ROLE_HINT,
+    TENANT_ROLE_HINT,
     FallbackDeclinedError,
     ServicePrincipalAccessDeniedError,
     describe_error,
@@ -99,10 +100,11 @@ def test_declined_fallback_lists_the_first_five_subscriptions(reason):
     [
         ADMIN_HINT,
         SHARED_ROLE_HINT,
-        ROLE_MISSING_ACTIONS,
+        ROLE_COVERAGE_HINT,
+        TENANT_ROLE_HINT,
         ServicePrincipalAccessDeniedError("client").user_action_message,
     ],
-    ids=["admin", "shared-role", "missing-actions", "app-registration-denied"],
+    ids=["admin", "shared-role", "role-coverage", "tenant-role", "app-registration-denied"],
 )
 def test_handing_over_to_someone_else_asks_for_a_new_command(message):
     assert "Generate a new command in Datadog and ask " in message
