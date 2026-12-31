@@ -6,12 +6,25 @@ from unittest.mock import patch
 
 import pytest
 
+_commands = []
+
+
+def _record_command(*args, **_kwargs):
+    _commands.append(args)
+    raise RuntimeError(f"Tests must not run commands: {args}")
+
+
+# Started on import rather than in a fixture because parametrized errors are built during collection, and the shared
+# errors append `az version` output.
+patch("az_shared.errors.get_az_and_python_version", return_value="").start()
+patch("az_shared.execute_cmd.get_az_and_python_version", return_value="").start()
+patch("subprocess.run", _record_command).start()
+
 
 @pytest.fixture(autouse=True)
-def _no_az_version():
-    """The shared errors append `az version` output, which would run the real Azure CLI in every test."""
-    with (
-        patch("az_shared.errors.get_az_and_python_version", return_value=""),
-        patch("az_shared.execute_cmd.get_az_and_python_version", return_value=""),
-    ):
-        yield
+def _no_commands():
+    """Fail any test that reached the real Azure CLI, even if the code under test handled the error."""
+    yield
+    ran = list(_commands)
+    _commands.clear()
+    assert not ran
