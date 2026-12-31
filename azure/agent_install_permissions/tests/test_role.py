@@ -5,6 +5,7 @@
 import json
 import shlex
 import subprocess
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -211,8 +212,28 @@ def test_wait_for_role_definition_polls_until_ready(get_role_definition):
 @patch(f"{MODULE}.get_role_definition")
 def test_wait_for_role_definition_returns_what_is_still_missing_after_the_timeout(get_role_definition):
     get_role_definition.side_effect = lambda sub: {"name": CUSTOM_ROLE_ID} if sub == SUB_A else None
-    times = iter([0, 0, 1000])
-    assert wait_for_role_definition([SUB_A, SUB_B], sleep=MagicMock(), clock=lambda: next(times)) == [SUB_B]
+    now = [0]
+    sleep = MagicMock(side_effect=lambda _: now.__setitem__(0, 1000))
+    assert wait_for_role_definition([SUB_A, SUB_B], sleep=sleep, clock=lambda: now[0]) == [SUB_B]
+
+
+@patch(f"{MODULE}.get_role_definition")
+def test_wait_for_role_definition_starts_no_read_after_the_timeout(get_role_definition):
+    now = [0]
+    get_role_definition.side_effect = lambda _sub: now.__setitem__(0, 1000)
+    with patch(f"{MODULE}.MAX_AZ_WORKERS", 1):
+        assert wait_for_role_definition([SUB_A, SUB_B], sleep=MagicMock(), clock=lambda: now[0]) == [SUB_A, SUB_B]
+    get_role_definition.assert_called_once_with(SUB_A)
+
+
+@patch(f"{MODULE}.get_role_definition")
+def test_wait_for_role_definition_reads_in_parallel(get_role_definition):
+    both_reading = threading.Barrier(2, timeout=5)
+    get_role_definition.side_effect = lambda _sub: both_reading.wait() is not None and {"name": CUSTOM_ROLE_ID}
+    now = [0]
+    sleep = MagicMock(side_effect=lambda _: now.__setitem__(0, 1000))
+    assert wait_for_role_definition([SUB_A, SUB_B], sleep=sleep, clock=lambda: now[0]) == []
+    assert get_role_definition.call_count == 2
 
 
 @patch(f"{MODULE}.wait_for_role_definition", return_value=[SUB_B])

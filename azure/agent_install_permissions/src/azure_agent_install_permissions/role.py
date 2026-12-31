@@ -8,6 +8,7 @@ import json
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Optional
 
 from az_shared.errors import AccessError
@@ -22,6 +23,7 @@ from .constants import (
     CUSTOM_ROLE_ID,
     CUSTOM_ROLE_NAME,
     FALLBACK_ROLE_NAME,
+    MAX_AZ_WORKERS,
 )
 from .errors import (
     SIGN_IN_ERRORS,
@@ -138,15 +140,18 @@ def wait_for_role_definition(
 ) -> list[str]:
     """Wait until the role can be read at every subscription, since Azure applies role definitions asynchronously.
 
-    Returns the subscriptions where it still couldn't be read after the timeout.
+    Reads run in parallel and none starts after the timeout, so many subscriptions can't stretch the wait.
+    Returns the subscriptions where it couldn't be read in time.
     """
     deadline = clock() + ROLE_READY_TIMEOUT_SECONDS
     pending = list(subscriptions)
-    while True:
-        pending = [s for s in pending if not _is_role_visible(s)]
-        if not pending or clock() >= deadline:
-            return pending
-        sleep(ROLE_READY_POLL_SECONDS)
+    with ThreadPoolExecutor(max_workers=min(len(pending), MAX_AZ_WORKERS)) as executor:
+        while True:
+            visible = list(executor.map(lambda s: clock() < deadline and _is_role_visible(s), pending))
+            pending = [s for s, is_visible in zip(pending, visible) if not is_visible]
+            if not pending or clock() >= deadline:
+                return pending
+            sleep(ROLE_READY_POLL_SECONDS)
 
 
 def ensure_custom_role(subscriptions: list[str], sleep: Callable[[float], None] = time.sleep) -> str:
