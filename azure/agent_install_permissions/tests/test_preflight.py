@@ -8,7 +8,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 import pytest
-from az_shared.errors import RefreshTokenError
+from az_shared.errors import AzCliNotAuthenticatedError, RefreshTokenError
 
 from azure_agent_install_permissions.constants import (
     CUSTOM_ROLE_ID,
@@ -17,6 +17,7 @@ from azure_agent_install_permissions.constants import (
     FALLBACK_ROLE_NAME,
 )
 from azure_agent_install_permissions.errors import (
+    NotSignedInError,
     ServicePrincipalAccessDeniedError,
     ServicePrincipalLookupError,
     ServicePrincipalNotFoundError,
@@ -198,3 +199,12 @@ def test_check_subscriptions_keeps_order(_check):
 def test_an_expired_sign_in_ends_the_check_instead_of_failing_each_subscription(_get_permissions):
     with pytest.raises(RefreshTokenError):
         check_subscriptions([SUB], "sp")
+
+
+@patch(f"{MODULE}.check_login", side_effect=AzCliNotAuthenticatedError("Command failed: az account show"))
+def test_check_tenant_says_how_to_sign_in_without_raw_cli_output(_check_login):
+    with pytest.raises(NotSignedInError) as e:
+        check_tenant(TENANT)
+    assert e.value.user_action_message == (
+        "You're not signed in to Azure. Run `az login`. Then generate a new command in Datadog and run it."
+    )

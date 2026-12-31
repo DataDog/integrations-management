@@ -7,7 +7,7 @@ import subprocess
 import pytest
 from az_shared.errors import AccessError, RateLimitExceededError
 
-from azure_agent_install_permissions.errors import describe_error
+from azure_agent_install_permissions.errors import FallbackDeclinedError, describe_error, format_failures
 
 
 def _from_cli(stderr: str, error_type: type = RuntimeError) -> Exception:
@@ -71,3 +71,16 @@ def test_describe_error_truncates():
 def test_describe_error_subscription_in_another_tenant_is_not_a_permission_problem():
     stderr = 'ERROR: Unauthorized({"error":{"code":"InvalidAuthenticationTokenTenant","message":"wrong issuer"}})'
     assert describe_error(_from_cli(stderr, AccessError)) == "not visible to you in this tenant"
+
+
+@pytest.mark.parametrize("count, suffix", [(5, "s4 (no)"), (6, "s4 (no); and 1 more")])
+def test_format_failures_lists_the_first_five(count, suffix):
+    text = format_failures({f"s{i}": "no" for i in range(count)})
+    assert text.startswith("s0 (no); s1 (no)")
+    assert text.endswith(suffix)
+
+
+@pytest.mark.parametrize("reason", [None, "it also covers others"])
+def test_declined_fallback_lists_the_first_five_subscriptions(reason):
+    message = FallbackDeclinedError([f"s{i}" for i in range(7)], shared_role_reason=reason).user_action_message
+    assert "s0, s1, s2, s3, s4 and 2 more" in message

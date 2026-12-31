@@ -20,7 +20,7 @@ SHARED_ROLE_HINT = (
     "Ask someone who can create custom roles on all of those subscriptions to run this command. "
     "If one of them no longer exists, remove it from the role's assignable scopes."
 )
-RETRY_HINT = "Fix these reasons. Then generate a new command in Datadog and run it."
+RETRY_HINT = "Fix the problems listed, then generate a new command in Datadog and run it."
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 # The Azure sign-in itself is unusable, so every other subscription would fail the same way.
 SIGN_IN_ERRORS = (RefreshTokenError, InteractiveAuthenticationRequiredError)
@@ -36,7 +36,18 @@ def _shorten(subscriptions: list[str]) -> str:
 
 
 def format_failures(failures: dict[str, str]) -> str:
-    return "; ".join(f"{sub} ({reason})" for sub, reason in failures.items())
+    """The first few failures, for the Datadog page. The terminal and the step metadata have all of them."""
+    listed = "; ".join(f"{sub} ({reason})" for sub, reason in list(failures.items())[:MAX_LISTED_SUBSCRIPTIONS])
+    more = len(failures) - MAX_LISTED_SUBSCRIPTIONS
+    return f"{listed}; and {more} more" if more > 0 else listed
+
+
+class NotSignedInError(UserActionRequiredError):
+    def __init__(self):
+        super().__init__(
+            "Not signed in to Azure",
+            "You're not signed in to Azure. Run `az login`. Then generate a new command in Datadog and run it.",
+        )
 
 
 class ServicePrincipalNotFoundError(UserActionRequiredError):
@@ -112,10 +123,10 @@ class FallbackDeclinedError(UserActionRequiredError):
         )
         super().__init__(
             f"{FALLBACK_ROLE_NAME} declined",
-            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}: {shared_role_reason}. "
+            f"You can't use the {CUSTOM_ROLE_NAME} custom role on {_shorten(subscriptions)}: {shared_role_reason}. "
             f"Also, {declined}. {SHARED_ROLE_HINT}"
             if shared_role_reason
-            else f"You can't create the {CUSTOM_ROLE_NAME} custom role on {', '.join(subscriptions)}, and {declined}. "
+            else f"You can't create the {CUSTOM_ROLE_NAME} custom role on {_shorten(subscriptions)}, and {declined}. "
             f"{ADMIN_HINT}",
         )
 

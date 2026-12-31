@@ -265,7 +265,7 @@ def test_every_assignment_failing_is_an_error():
     assert metadata["subscriptions"][SUB_A]["error"] == "denied"
     assert flow.message("assign") == (
         f"Granted on 0 of 1 subscriptions. Couldn't grant on: {SUB_A} (denied). "
-        "Fix these reasons. Then generate a new command in Datadog and run it."
+        "Fix the problems listed, then generate a new command in Datadog and run it."
     )
     assert "done" not in flow.reported_steps()
 
@@ -547,3 +547,32 @@ def test_closing_the_shell_reports_the_running_step_as_cancelled(signum):
         signal.signal(signum, previous)
     assert exit_.value.code == 130
     assert flow.status.report.call_args.args[:2] == ("role", Status.CANCELLED)
+
+
+def test_page_lists_a_few_failures_and_the_terminal_lists_them_all(capsys):
+    subs = [f"sub-{i}" for i in range(7)]
+    flow = Flow({SUB_A: CAN_CREATE, **{s: CANNOT_ASSIGN for s in subs}})
+    flow.run()
+
+    assert "sub-4 (you can't assign roles here); and 2 more." in flow.message("assign")
+    assert "sub-5" not in flow.message("assign")
+    assert set(subs) < set(flow.final("assign")[1]["subscriptions"])
+    printed = capsys.readouterr().err
+    assert all(f"{s}: you can't assign roles here" in printed for s in subs)
+
+
+def test_unexpected_error_is_printed_without_the_command(monkeypatch, capsys):
+    error = RuntimeError("Command failed: az rest -u secret-url\nstdout: \nstderr: ERROR: (Weird) odd\naz version:\n{}")
+    previous = socket.getdefaulttimeout()
+    try:
+        with (
+            patch(f"{MODULE}.parse_config", return_value=_config([SUB_A])),
+            patch(f"{MODULE}._check_datadog_keys"),
+            patch(f"{MODULE}.run", side_effect=error),
+            patch.dict(os.environ),
+            pytest.raises(SystemExit),
+        ):
+            main()
+    finally:
+        socket.setdefaulttimeout(previous)
+    assert capsys.readouterr().err.strip() == "❌ Failed: Weird: odd"

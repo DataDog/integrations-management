@@ -340,7 +340,7 @@ def main() -> None:
         print("\nCancelled.", file=sys.stderr)
         sys.exit(130)
     except Exception as e:
-        print(f"\n❌ Failed: {e}", file=sys.stderr)
+        print(f"\n❌ Failed: {describe_error(e)}", file=sys.stderr)
         sys.exit(1)
 
     _print_summary(results)

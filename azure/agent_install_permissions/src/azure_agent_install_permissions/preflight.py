@@ -11,6 +11,7 @@ from typing import Optional
 from urllib.error import HTTPError
 
 from az_shared.auth import check_login
+from az_shared.errors import AzCliNotAuthenticatedError
 from az_shared.execute_cmd import execute_json
 from common.requests import request
 from common.shell import Cmd
@@ -29,6 +30,7 @@ from .constants import (
 )
 from .errors import (
     SIGN_IN_ERRORS,
+    NotSignedInError,
     ServicePrincipalAccessDeniedError,
     ServicePrincipalLookupError,
     ServicePrincipalNotFoundError,
@@ -82,11 +84,16 @@ def check_tenant(tenant: str) -> str:
     """Check the user is signed in to the app registration's tenant. Returns the tenant GUID.
 
     Raises:
-        AzCliNotInstalledError, AzCliNotAuthenticatedError: If the user isn't signed in.
+        AzCliNotInstalledError: If Azure CLI isn't installed.
+        NotSignedInError: If the user isn't signed in.
         TenantNotFoundError: If the configured tenant domain can't be resolved.
         WrongTenantError: If the user is signed in to another tenant.
     """
-    tenant_id = json.loads(check_login())["tenantId"].lower()
+    try:
+        account = json.loads(check_login())
+    except AzCliNotAuthenticatedError as e:
+        raise NotSignedInError() from e
+    tenant_id = account["tenantId"].lower()
     if resolve_tenant_id(tenant) != tenant_id:
         raise WrongTenantError(tenant, tenant_id)
     return tenant_id
