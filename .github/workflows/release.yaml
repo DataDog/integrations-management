@@ -83,6 +83,7 @@ jobs:
           # plus the build script itself. Tests, READMEs, terraform/, etc. are
           # intentionally excluded so doc-only and test-only PRs are no-ops.
           check_package azure agentless                "agentless/src/ agentless/build.sh shared/src/ dev_requirements.txt"
+          check_package azure agent_install_permissions "agent_install_permissions/src/ agent_install_permissions/build.sh shared/src/ dev_requirements.txt"
           check_package azure integration_quickstart   "integration_quickstart/src/ integration_quickstart/build.sh logging_install/src/ shared/src/ dev_requirements.txt"
           check_package azure logging_install          "logging_install/src/ logging_install/bicep/ logging_install/build.sh shared/src/ dev_requirements.txt"
           check_package gcp   agentless                "agentless/src/ agentless/build.sh shared/src/ dev_requirements.txt"

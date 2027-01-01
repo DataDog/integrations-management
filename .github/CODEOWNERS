@@ -10,6 +10,9 @@ gcp/   @DataDog/gcp-integrations
 # Storage Monitoring
 azure/storage_monitoring/    @DataDog/new-workloads
 
+# Agent install permissions
+azure/agent_install_permissions/  @DataDog/telemetry-onboarding
+
 # Agentless Scanning
 azure/agentless/  @DataDog/k9-agentless
 gcp/agentless/    @DataDog/k9-agentless

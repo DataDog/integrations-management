@@ -36,3 +36,6 @@ build/
 
 # Allow CAJ migration script executable
 !lfo_container_app_migration/dist/*.pyz
+
+# Allow agent install permissions script executable
+!agent_install_permissions/dist/*.pyz
