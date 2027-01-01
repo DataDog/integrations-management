@@ -106,6 +106,8 @@ def test_declined_fallback_lists_the_first_five_subscriptions(reason):
     ],
     ids=["admin", "shared-role", "role-coverage", "tenant-role", "app-registration-denied"],
 )
-def test_handing_over_to_someone_else_asks_for_a_new_command(message):
-    assert "Generate a new command in Datadog and ask " in message
-    assert "this command" not in message
+def test_someone_else_is_asked_to_run_their_own_command(message):
+    assert "to open the Azure install page in Datadog and run their own command." in message
+    assert message.count("Don't share yours: it contains your Datadog keys.") == 1
+    assert "to run it" not in message
+    assert "enerate a new command" not in message

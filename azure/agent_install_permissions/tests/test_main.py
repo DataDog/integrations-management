@@ -6,6 +6,7 @@
 
 import logging
 import os
+import re
 import signal
 import socket
 import sys
@@ -30,6 +31,7 @@ from azure_agent_install_permissions.errors import (
     NoSubscriptionGrantedError,
     NoSubscriptionsError,
     NoUsableSubscriptionError,
+    DONT_SHARE,
     ROLE_COVERAGE_HINT,
     TENANT_ROLE_HINT,
     RoleMissingActionsError,
@@ -98,7 +100,18 @@ class Flow:
             patch(f"{MODULE}.ensure_custom_role", self.ensure_custom_role),
             patch(f"{MODULE}.assign_roles", self.assign_roles),
         ):
-            return run(_config(list(self.access)), self.reporter, confirm=self.confirm)
+            try:
+                return run(_config(list(self.access)), self.reporter, confirm=self.confirm)
+            finally:
+                self._check_nobody_else_runs_this_command()
+
+    def _check_nobody_else_runs_this_command(self):
+        """The command holds the user's Datadog keys, so anyone else has to run their own."""
+        for call in self.status.report.call_args_list:
+            message = call.args[2]
+            asks = len(re.findall(r"\bask (?:an|someone)\b", message, re.IGNORECASE))
+            assert message.count("run their own command") == asks, message
+            assert message.count(DONT_SHARE) == min(asks, 1), message
 
     def message(self, step):
         return [c[0][2] for c in self.status.report.call_args_list if c[0][0] == step][-1]
@@ -190,7 +203,8 @@ def test_preflight_fails_when_user_cannot_assign_anywhere():
     assert f"{SUB_A} (you can't assign roles here)" in message
     assert f"{SUB_B} (unreadable)" in message
     assert message.endswith(
-        "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
+        "Ask an Owner or User Access Administrator on these subscriptions to open the Azure install page in Datadog and run "
+        "their own command. Don't share yours: it contains your Datadog keys."
     )
     assert "role" not in flow.reported_steps()
     assert "done" not in flow.reported_steps()
@@ -234,7 +248,8 @@ def test_fallback_declined_still_grants_custom_role_elsewhere():
     assert flow.final("role")[0] == Status.WARN
     assert flow.message("role") == (
         f"You can't create custom roles and chose not to use {FALLBACK_ROLE_NAME} on 1 subscription(s). "
-        "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
+        "Ask an Owner or User Access Administrator on these subscriptions to open the Azure install page in Datadog and run "
+        "their own command. Don't share yours: it contains your Datadog keys."
     )
     assert flow.final("assign")[0] == Status.WARN
     assert flow.final("done")[0] == Status.FINISHED
@@ -375,8 +390,8 @@ def test_role_shared_with_unmanaged_subscriptions_says_who_can_run_it(answer, ex
     assert results[SUB_A].result == expected
     assert f"it also covers subscriptions you can't manage ({SUB_C})" in flow.message("role")
     assert "can't create custom roles" not in flow.message("role")
-    assert ("ask someone who can create custom roles on all" in flow.message("role")) == (not answer)
-    assert "ask someone who can create custom roles on all" in capsys.readouterr().out
+    assert ("Ask someone who can create custom roles on all" in flow.message("role")) == (not answer)
+    assert "Ask someone who can create custom roles on all" in capsys.readouterr().out
 
 
 def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted():
@@ -387,8 +402,9 @@ def test_role_shared_with_unmanaged_subscriptions_stops_when_nothing_is_granted(
     assert flow.message("role") == (
         f"You can't use the {CUSTOM_ROLE_NAME} custom role on {SUB_A}: it also covers subscriptions you can't manage "
         f"(sub-0, sub-1, sub-2, sub-3, sub-4 and 2 more). Also, you chose not to use {FALLBACK_ROLE_NAME} instead. "
-        "Generate a new command in Datadog and ask someone who can create custom roles on all of those subscriptions to run it. "
-        "If one of them no longer exists, remove it from the role's assignable scopes."
+        "Ask someone who can create custom roles on all of those subscriptions to open the Azure install page in Datadog "
+        "and run their own command. Don't share yours: it contains your Datadog keys. "
+        "If one of those subscriptions no longer exists, remove it from the role's assignable scopes."
     )
 
 
@@ -838,3 +854,12 @@ def test_cancelling_exits_even_when_the_terminal_is_gone():
     finally:
         socket.setdefaulttimeout(previous)
     exit_.assert_called_once_with(130)
+
+
+def test_two_requests_for_someone_else_warn_about_sharing_once():
+    access = {SUB_A: SubscriptionAccess(True, False, CUSTOM_ROLE_NAME), SUB_B: CAN_ONLY_ASSIGN}
+    access[SUB_C] = SubscriptionAccess(True, False, FALLBACK_ROLE_NAME)
+    flow = Flow(access, confirm=False, existing=_role([SUB_A], actions=CUSTOM_ROLE_ACTIONS[:3]))
+    flow.run()
+    assert flow.message("role").count("run their own command") == 2
+    assert flow.message("role").count(DONT_SHARE) == 1

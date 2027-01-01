@@ -47,6 +47,7 @@ from .errors import (
     SharedRoleWriteDeniedError,
     describe_error,
     format_failures,
+    warn_about_sharing_once,
 )
 from .preflight import ServicePrincipal, SubscriptionAccess, check_subscriptions, check_tenant, find_service_principal
 from .reporter import Reporter, Step, StepOutcome
@@ -278,7 +279,7 @@ def _prepare_role(
 
     if warnings:
         outcome.status = Status.WARN
-        outcome.message = " ".join(warnings)
+        outcome.message = warn_about_sharing_once(" ".join(warnings))
     elif custom_subs or result:
         outcome.message = f"{CUSTOM_ROLE_NAME} role ready"
     elif all(a.existing_role == FALLBACK_ROLE_NAME for a in access.values()):

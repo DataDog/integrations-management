@@ -15,22 +15,26 @@ from az_shared.errors import (
 
 from .constants import CUSTOM_ROLE_NAME, FALLBACK_ROLE_NAME
 
-ADMIN_HINT = (
-    "Generate a new command in Datadog and ask an Owner or User Access Administrator on these subscriptions to run it."
-)
+DONT_SHARE = "Don't share yours: it contains your Datadog keys."
+
+
+def _ask_to_run_their_own(who: str) -> str:
+    return f"Ask {who} to open the Azure install page in Datadog and run their own command. {DONT_SHARE}"
+
+
+def warn_about_sharing_once(message: str) -> str:
+    before, warning, after = message.partition(DONT_SHARE)
+    return before + warning + after.replace(f" {DONT_SHARE}", "")
+
+
+ADMIN_HINT = _ask_to_run_their_own("an Owner or User Access Administrator on these subscriptions")
 SHARED_ROLE_HINT = (
-    "Generate a new command in Datadog and ask someone who can create custom roles on all of those subscriptions "
-    "to run it. "
-    "If one of them no longer exists, remove it from the role's assignable scopes."
+    _ask_to_run_their_own("someone who can create custom roles on all of those subscriptions")
+    + " If one of those subscriptions no longer exists, remove it from the role's assignable scopes."
 )
-TENANT_ROLE_HINT = (
-    "Generate a new command in Datadog and ask someone who can manage custom roles across the tenant to run it."
-)
+TENANT_ROLE_HINT = _ask_to_run_their_own("someone who can manage custom roles across the tenant")
+ROLE_COVERAGE_HINT = _ask_to_run_their_own("someone who can create custom roles on every subscription it covers")
 RETRY_HINT = "Fix the problems listed, then generate a new command in Datadog and run it."
-ROLE_COVERAGE_HINT = (
-    "Generate a new command in Datadog and ask someone who can create custom roles on every subscription it covers "
-    "to run it."
-)
 ROLE_MISSING_ACTIONS_REASON = f"the {CUSTOM_ROLE_NAME} role is missing permissions Datadog needs"
 TRY_AGAIN_HINT = "Generate a new command in Datadog and run it to try again."
 # The Azure sign-in itself is unusable, so every other subscription would fail the same way.
@@ -76,8 +80,7 @@ class ServicePrincipalAccessDeniedError(UserActionRequiredError):
         super().__init__(
             f"Not allowed to read the service principal for client ID {client_id}",
             f"You don't have permission to read the app registration {client_id} in Microsoft Entra ID. "
-            "Generate a new command in Datadog and ask someone who can read app registrations and assign roles on these "
-            "subscriptions to run it.",
+            + _ask_to_run_their_own("someone who can read app registrations and assign roles on these subscriptions"),
         )
 
 
